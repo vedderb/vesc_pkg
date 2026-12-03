@@ -120,8 +120,16 @@ loopwhile-thd
 ; Exit deepsleep
 ; (bms-subcmd-cmdonly 1 0x000e)
 
+; bms-init switches COM off for a while and leaves it on
+(defun bq-init () (atomic {
+            (can-stop)
+            (var res (bms-init (bms-get-param 'cells_ic1) (bms-get-param 'cells_ic2)))
+            (can-start)
+            res
+}))
+
 (defun init-hw () {
-        (loopwhile (not (bms-init (bms-get-param 'cells_ic1) (bms-get-param 'cells_ic2))) {
+        (loopwhile (not (bq-init)) {
                 (bms-subcmd-cmdonly 1 0x000e)
                 (bms-subcmd-cmdonly 1 0x000e)
                 (sleep 1)
@@ -142,7 +150,7 @@ loopwhile-thd
                 })
         })
         (if was-sleep {
-                (loopwhile (not (bms-init (bms-get-param 'cells_ic1) (bms-get-param 'cells_ic2))) {
+                (loopwhile (not (bq-init)) {
                         (bms-subcmd-cmdonly 1 0x000e)
                         (bms-subcmd-cmdonly 1 0x000e)
                         (sleep 1)
@@ -187,12 +195,11 @@ loopwhile-thd
 (defun is-connected () (or (connected-wifi) (connected-usb) (connected-ble) (= (bms-get-param 'block_sleep) 1)))
 
 (defunret can-active () {
-        (var devs (can-list-devs))
-        (if (eq devs nil) (return false))
-
-        (looprange i 1 7 {
-                (var res (can-msg-age (first devs) i))
-                (if (and res (< res 0.1)) (return true))
+        (loopforeach d (can-list-devs) {
+                (looprange i 1 7 {
+                        (var res (can-msg-age d i))
+                        (if (and res (< res 0.1)) (return true))
+                })
         })
 
         false
@@ -210,13 +217,41 @@ loopwhile-thd
         i-sum
 })
 
+; COM (GPIO9, low = on) also powers the CAN transceiver, and without power it
+; holds RX low. The CAN node must not run like that, so it is stopped before
+; COM goes off.
+(defun com-on () (atomic {
+            (gpio-write 9 0)
+            (can-start)
+}))
+
+(defun com-off () (atomic {
+            (can-stop)
+            (gpio-write 9 1)
+}))
+
+; True when COM should stay on between operations
+(defun com-keep () (or
+        (can-active)
+        (= (bms-get-btn) 1)
+        com-force-on
+        (is-connected)
+        is-charging
+))
+
+; bms-sleep switches COM off
+(defun bq-sleep () (atomic {
+            (can-stop)
+            (bms-sleep)
+}))
+
 ; Run expression with communication enabled. Use up to 4 attempts in case of
 ; glithces from transients. Disable communication again when it is not needed
 ; to save power.
 (defun with-com (expr) {
         (mutex-lock com-mutex)
 
-        (gpio-write 9 0)
+        (com-on)
 
         (var res (looprange i 0 4 {
                     (match (trap (eval expr))
@@ -228,15 +263,7 @@ loopwhile-thd
                     )
         }))
 
-        (if (and
-                (not (can-active))
-                (= (bms-get-btn) 0)
-                (not com-force-on)
-                (not (is-connected))
-                (not is-charging)
-            )
-            (gpio-write 9 1)
-        )
+        (if (not (com-keep)) (com-off))
 
         (mutex-unlock com-mutex)
         res
@@ -246,7 +273,7 @@ loopwhile-thd
     (if en
         {
             (setq com-force-on true)
-            (gpio-write 9 0)
+            (com-on)
         }
         {
             (setq com-force-on false)
@@ -346,6 +373,10 @@ loopwhile-thd
 
         (init-hw)
 
+        ; init-hw restarts the CAN node, which clears the received status
+        ; messages. Give them time to come in again.
+        (var t-can (systime))
+        (loopwhile (and do-sleep (not (can-active)) (< (secs-since t-can) 0.15)) (sleep 0.01))
         (if (can-active) (setq do-sleep false))
 
         (var soc -2.0)
@@ -408,7 +439,7 @@ loopwhile-thd
         ;(print tries)
 
         (if do-sleep {
-                (with-com '(bms-sleep))
+                (with-com '(bq-sleep))
                 (save-rtc-val)
 
                 (if (< (assoc rtc-val 'soc) 0.05)
@@ -497,7 +528,7 @@ loopwhile-thd
 (defun set-chg (chg) {
         (if chg
             {
-                (gpio-write 9 0)
+                (com-on)
                 (bms-set-chg 1)
                 (setq is-charging true)
             }
@@ -532,6 +563,10 @@ loopwhile-thd
         (can-send-sid 35 buf-canid35)
 
         (send-bms-can)
+
+        ; with-com switches COM off after this, let the frames out first. The
+        ; TX queue takes up to 25 ms at 125 kbit/s.
+        (if (not (com-keep)) (sleep 0.03))
 })
 
 (defun main-ctrl () (loopwhile t {
@@ -716,7 +751,7 @@ loopwhile-thd
                     (if (= (bms-get-btn) 0) {
                             (save-rtc-val)
                             (save-settings)
-                            (with-com '(bms-sleep))
+                            (with-com '(bq-sleep))
                             (sleep-config-wakeup-pin 0 1)
                             (bms-set-btn-wakeup-state 1)
                             (sleep-deep (bms-get-param 'sleep_regular))
@@ -734,7 +769,7 @@ loopwhile-thd
                     ; almost empty
                     (save-rtc-val)
                     (save-settings)
-                    (with-com '(bms-sleep))
+                    (with-com '(bq-sleep))
                     (sleep-config-wakeup-pin 0 1)
                     (bms-set-btn-wakeup-state 1)
                     (sleep-deep (bms-get-param 'sleep_long))
@@ -870,7 +905,7 @@ loopwhile-thd
                     (print "Package too old, please update")
                 )
 
-                (gpio-write 9 0) ; Enable CAN
+                (com-on) ; Enable CAN
                 (sleep 5)
         })
 
