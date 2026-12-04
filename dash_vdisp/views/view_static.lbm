@@ -35,9 +35,13 @@
 
 ;(print (ix (view-static-state) 25))
 
+; The gear and the dial are centred on x 160. The status icons are centred 31 px
+; apart on each side of it, at 67 98 129 and 191 222 253. The battery column is
+; centred on x 24 and the right hand column on x 292.
+
 ; Not in update-state, so it is redrawn on a forced pass.
 (defun view-static-frame () {
-        (disp-render img-vesc 4 4 colors-vesc)
+        (disp-render img-vesc 10 4 colors-vesc)
         (disp-render img-batt-level 6 62 colors-white-aa)
 })
 
@@ -53,10 +57,10 @@
                 (if (ix update-state state-ind) {
                         (if (icon-on 0)
                             (if (ix state-last state-ind)
-                                (disp-render img-indicator-l 40 6 colors-green-icon)
-                                (disp-render img-indicator-l 40 6 colors-dim-icon)
+                                (disp-render img-indicator-l 54 6 colors-green-icon)
+                                (disp-render img-indicator-l 54 6 colors-dim-icon)
                             )
-                            (disp-render img-indicator-l 40 6 colors-hidden)
+                            (disp-render img-indicator-l 54 6 colors-hidden)
                         )
                 })
 
@@ -65,10 +69,10 @@
                 (if (ix update-state state-ind) {
                         (if (icon-on 4)
                             (if (!= (ix state-last state-ind) 0)
-                                (disp-render img-warning 74 3 colors-red-icon)
-                                (disp-render img-warning 74 3 colors-dim-icon)
+                                (disp-render img-warning 85 6 colors-red-icon)
+                                (disp-render img-warning 85 6 colors-dim-icon)
                             )
-                            (disp-render img-warning 74 3 colors-hidden)
+                            (disp-render img-warning 85 6 colors-hidden)
                         )
                 })
 
@@ -77,18 +81,18 @@
                         (if (icon-on 1)
                             (if light-on-is-highbeam
                                 (if (ix state-last 20)
-                                    (disp-render img-highbeam 108 8 colors-blue-icon)
-                                    (disp-render img-lowbeam 108 8 colors-green-icon)
+                                    (disp-render img-highbeam 117 8 colors-blue-icon)
+                                    (disp-render img-lowbeam 117 8 colors-green-icon)
                                 )
                                 (cond
-                                    ((ix state-last 2) (disp-render img-highbeam 108 8 colors-blue-icon))
-                                    ((ix state-last 20) (disp-render img-lowbeam 108 8 colors-green-icon))
-                                    (true (disp-render img-lowbeam 108 8 colors-dim-icon))
+                                    ((ix state-last 2) (disp-render img-highbeam 117 8 colors-blue-icon))
+                                    ((ix state-last 20) (disp-render img-lowbeam 117 8 colors-green-icon))
+                                    (true (disp-render img-lowbeam 117 8 colors-dim-icon))
                                 )
                             )
                             {
-                                (disp-render img-highbeam 108 8 colors-hidden)
-                                (disp-render img-lowbeam 108 8 colors-hidden)
+                                (disp-render img-highbeam 117 8 colors-hidden)
+                                (disp-render img-lowbeam 117 8 colors-hidden)
                             }
                         )
                 })
@@ -98,10 +102,10 @@
                 (if (ix update-state state-ind) {
                         (if (icon-on 2)
                             (if (ix state-last state-ind)
-                                (disp-render img-kickstand 174 6 colors-red-icon)
-                                (disp-render img-kickstand 174 6 colors-dim-icon)
+                                (disp-render img-kickstand 181 6 colors-red-icon)
+                                (disp-render img-kickstand 181 6 colors-dim-icon)
                             )
-                            (disp-render img-kickstand 174 6 colors-hidden)
+                            (disp-render img-kickstand 181 6 colors-hidden)
                         )
                 })
 
@@ -109,15 +113,15 @@
                 (if (or (ix update-state 11) (ix update-state 12) (ix update-state 22)) {
                         (if (icon-on 3)
                             (cond
-                                ((> (ix state-last 11) settings-esc-hot) (disp-render img-temp-e 202 3 colors-red-icon))
-                                ((> (ix state-last 12) settings-batt-hot) (disp-render img-temp-b 202 3 colors-red-icon))
-                                ((> (ix state-last 22) settings-motor-hot) (disp-render img-temp-m 202 3 colors-red-icon))
-                                (true                      (disp-render img-temp-b 202 3 colors-dim-icon))
+                                ((> (ix state-last 11) settings-esc-hot) (disp-render img-temp-e 212 6 colors-red-icon))
+                                ((> (ix state-last 12) settings-batt-hot) (disp-render img-temp-b 212 6 colors-red-icon))
+                                ((> (ix state-last 22) settings-motor-hot) (disp-render img-temp-m 212 6 colors-red-icon))
+                                (true                      (disp-render img-temp-b 212 6 colors-dim-icon))
                             )
                             {
-                                (disp-render img-temp-e 202 3 colors-hidden)
-                                (disp-render img-temp-b 202 3 colors-hidden)
-                                (disp-render img-temp-m 202 3 colors-hidden)
+                                (disp-render img-temp-e 212 6 colors-hidden)
+                                (disp-render img-temp-b 212 6 colors-hidden)
+                                (disp-render img-temp-m 212 6 colors-hidden)
                             }
                         )
                 })
@@ -127,10 +131,10 @@
                 (if (ix update-state state-ind) {
                         (if (icon-on 0)
                             (if (ix state-last state-ind)
-                                (disp-render img-indicator-r 238 6 colors-green-icon)
-                                (disp-render img-indicator-r 238 6 colors-dim-icon)
+                                (disp-render img-indicator-r 240 6 colors-green-icon)
+                                (disp-render img-indicator-r 240 6 colors-dim-icon)
                             )
-                            (disp-render img-indicator-r 238 6 colors-hidden)
+                            (disp-render img-indicator-r 240 6 colors-hidden)
                         )
                 })
 
@@ -149,8 +153,10 @@
                         ;(img-clear imgbuf 2) ; Show where buffer is
                         (img-clear imgbuf)
 
-                        (ttf-txt-center txt font-36 imgbuf)
-                        (disp-render imgbuf 140 1 colors-text-aa)
+                        ; 1 and 3 are drawn left of the middle of their advance
+                        (ttf-txt-center txt font-36 imgbuf nil nil
+                            (cond ((eq txt "1") 2) ((eq txt "3") 1) (t 0)))
+                        (disp-render imgbuf 145 1 colors-text-aa)
                 })
 
                 ; Clock
@@ -166,8 +172,8 @@
 
                         (var str (str-merge (str-from-n hh "%02d:") (str-from-n mm "%02d")))
 
-                        (ttf-txt-center str font-16 imgbuf)
-                        (disp-render imgbuf 272 2 colors-text-aa)
+                        (if settings-corner (ttf-txt-center str font-16 imgbuf))
+                        (disp-render imgbuf 270 2 colors-text-aa)
                 })
 
                 ; Temp
@@ -184,8 +190,8 @@
                                 "---"
                         ))
 
-                        (ttf-txt-center str font-16 imgbuf)
-                        (disp-render imgbuf 272 17 colors-text-aa)
+                        (if settings-corner (ttf-txt-center str font-16 imgbuf))
+                        (disp-render imgbuf 270 17 colors-text-aa)
                 })
 
                 ; Battery %
@@ -215,11 +221,11 @@
                         })
 
                         ; Batt %
-                        (setq imgbuf (img-buffer dm-pool 'indexed4 36 14))
+                        (setq imgbuf (img-buffer dm-pool 'indexed4 44 14))
                         (img-clear imgbuf)
                         (var str (str-from-n percent "%d%%"))
                         (ttf-txt-center str font-16 imgbuf)
-                        (disp-render imgbuf 6 216 colors-text-aa)
+                        (disp-render imgbuf 2 216 colors-text-aa)
                 })
 
                 ; Battery volts
@@ -232,7 +238,7 @@
                         (img-clear imgbuf)
                         (var str (str-from-n v-in "%.1fV"))
                         (ttf-txt-center str font-16 imgbuf)
-                        (disp-render imgbuf 2 44 colors-text-aa)
+                        (disp-render imgbuf 0 44 colors-text-aa)
                 })
 
                 ; Speed or Charging
@@ -272,7 +278,7 @@
                             }
                         )
 
-                        (disp-render imgbuf 80 154 (if charging colors-charging colors-speed))
+                        (disp-render imgbuf 70 154 (if charging colors-charging colors-speed))
                 })
 
                 ; Cruise Control
@@ -286,15 +292,15 @@
                         ))
 
                         (if (icon-on 5)
-                            (disp-render img-cruise 286 156 color-icon)
-                            (disp-render img-cruise 286 156 colors-hidden)
+                            (disp-render img-cruise 277 156 color-icon)
+                            (disp-render img-cruise 277 156 colors-hidden)
                         )
 
                         (var imgbuf (img-buffer dm-pool 'indexed4 40 26))
                         (img-clear imgbuf)
                         (if (icon-on 5)
                             (ttf-txt-center (str-from-n kmh "%.0f") font-32 imgbuf))
-                        (disp-render imgbuf 276 186
+                        (disp-render imgbuf 272 186
                             (if (icon-on 5) color-txt colors-hidden))
                 })
 
@@ -303,7 +309,7 @@
                 (if (ix update-state state-ind) {
                         (var page (to-i (ix state-last state-ind)))
 
-                        (var imgbuf (img-buffer dm-pool 'indexed4 56 14))
+                        (var imgbuf (img-buffer dm-pool 'indexed4 48 14))
                         (img-clear imgbuf)
 
                         (var str 0)
@@ -313,7 +319,7 @@
                         )
 
                         (ttf-txt-center str font-12 imgbuf)
-                        (disp-render imgbuf 260 220 colors-text-aa)
+                        (disp-render imgbuf 268 220 colors-text-aa)
                 })
 
                 (var force view-force-static)

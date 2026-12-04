@@ -216,24 +216,41 @@
                 (img-rectangle imgbuf 0 (- h 0 fill-height) w fill-height fill-color '(filled) '(rounded 3))
         })
 
-        (ttf-text imgbuf (- w 2) (- h 2) '(0 1) font-16-2c (str-merge (str-from-n cell "%02d") (str-from-n (to-float volt) "-%.2f")) 'up)
+        ; In font-16 the number, a 5 px gap and the voltage fill the 55 px height
+        ; exactly, so there is no room for a dash. Its digits are 12 px tall and
+        ; font-12 ones 9 px, which is what sets the cell widths.
+        (var small (< w 12))
+        (var font (if small font-12-2c font-16-2c))
+        (var base (if small 9 12))
+        (ttf-text imgbuf base (- h (if small 3 1)) '(0 1) font (str-from-n cell "%02d") 'up)
+        (ttf-text imgbuf base (- h (if small 27 24)) '(0 1) font (str-from-n (to-float volt) "%.2f") 'up)
 
         (disp-render imgbuf x y (list 0x000000 0xFFFFFF 0x787878 0x00C321 0xFF7700 0 0 0 0 0 0 0 0 0 0 0))
 })
 
-(defun get-page-3-state () (list
-        (get-bms-val 'bms-cell-num) ; 0
-        (map (fn (x) (round-x (get-bms-val 'bms-v-cell x) 0.01)) (range (/ (get-bms-val 'bms-cell-num) 2))) ; 1 - First half of cells
-        (map (fn (x) (= (get-bms-val 'bms-bal-state x) 1)) (range (/ (get-bms-val 'bms-cell-num) 2))) ; 2 - First half of balance states
-        (map (fn (x) (round-x (get-bms-val 'bms-v-cell x) 0.01)) (range (/ (get-bms-val 'bms-cell-num) 2) (get-bms-val 'bms-cell-num))) ; 3 - Second half of cells
-        (map (fn (x) (= (get-bms-val 'bms-bal-state x) 1)) (range (/ (get-bms-val 'bms-cell-num) 2) (get-bms-val 'bms-cell-num))) ; 4 - Second half of balance states
-        (if (> (get-bms-val 'bms-temp-adc-num) 2) (get-bms-val 'bms-temps-adc 2) 0.0) ; 5 - T Cell Max
-        (if (> (get-bms-val 'bms-temp-adc-num) 3) (get-bms-val 'bms-temps-adc 3) 0.0) ; T 6 - Mos
-        (get-bms-val 'bms-hum)        ; 7
-        (get-bms-val 'bms-v-cell-min) ; 8
-        (get-bms-val 'bms-v-cell-max) ; 9
-        (get-bms-val 'bms-i-in-ic)    ; 10
-))
+; Two rows of 16 is what fits beside the readings
+(defun bms-cell-count () {
+        (var n (get-bms-val 'bms-cell-num))
+        (if (> n 32) 32 n)
+})
+
+(defun get-page-3-state () {
+        (var num (bms-cell-count))
+        (var half (/ num 2))
+        (list
+            num ; 0
+            (map (fn (x) (round-x (get-bms-val 'bms-v-cell x) 0.01)) (range half)) ; 1 - First half of cells
+            (map (fn (x) (= (get-bms-val 'bms-bal-state x) 1)) (range half)) ; 2 - First half of balance states
+            (map (fn (x) (round-x (get-bms-val 'bms-v-cell x) 0.01)) (range half num)) ; 3 - Second half of cells
+            (map (fn (x) (= (get-bms-val 'bms-bal-state x) 1)) (range half num)) ; 4 - Second half of balance states
+            (if (> (get-bms-val 'bms-temp-adc-num) 2) (get-bms-val 'bms-temps-adc 2) 0.0) ; 5 - T Cell Max
+            (if (> (get-bms-val 'bms-temp-adc-num) 3) (get-bms-val 'bms-temps-adc 3) 0.0) ; 6 - T Mos
+            (get-bms-val 'bms-hum)        ; 7
+            (get-bms-val 'bms-v-cell-min) ; 8
+            (get-bms-val 'bms-v-cell-max) ; 9
+            (get-bms-val 'bms-i-in-ic)    ; 10
+        )
+})
 
 (def page-3-state (get-page-3-state))
 (defun page-3 (s) {
@@ -241,13 +258,17 @@
         (var update-state (zipwith (fn (x y) (not-eq x y)) page-3-state curr-state))
 
         (var num-cells (ix curr-state 0))
-        (var cell-width 13)
-        (var cell-height 44)
-        (var cell-spacing-x 2)
+        (var half (/ num-cells 2))
+        (var per-row (- num-cells half)) ; The lower row takes the odd cell
 
-        (if (or s (ix update-state 0))
-            (page-clear)
-        )
+        ; The cells have 160 px, the readings the rest. Cells under 12 px wide
+        ; get the small font, see draw-bat-cell.
+        (var pitch (cond ((<= per-row 10) 15) ((<= per-row 12) 13) (t 10)))
+        (var cell-width (cond ((= pitch 15) 13) ((= pitch 13) 12) (t 9)))
+        (var cell-height 55)
+
+        ; The cell count sets the layout, so start over when it changes
+        (if (ix update-state 0) (setq s true))
 
         (if s {
                 (setq update-state (map (fn (x) t) update-state))
@@ -255,28 +276,29 @@
                     (list
                         (cons 'cell-img (img-buffer dm-pool 'indexed16 cell-width cell-height))
                         (cons 'text-img (img-buffer dm-pool 'indexed4 46 16))
+                        (cons 'val-img (img-buffer dm-pool 'indexed4 59 16))
                 ))
+
+                (page-clear)
 
                 (var textimg (assoc page-resources 'text-img))
 
-                (ttf-txt-right textimg 200 46 "T Cell")
-                (ttf-txt-right textimg 200 63 "T PCB")
-                (ttf-txt-right textimg 200 80 "Hum")
-                (ttf-txt-right textimg 200 97 "C Min")
-                (ttf-txt-right textimg 200 114 "C Max")
-                (ttf-txt-right textimg 200 131 "I")
+                (ttf-txt-right textimg 208 46 "T Cell")
+                (ttf-txt-right textimg 208 63 "T PCB")
+                (ttf-txt-right textimg 208 80 "Hum")
+                (ttf-txt-right textimg 208 97 "C Min")
+                (ttf-txt-right textimg 208 114 "C Max")
+                (ttf-txt-right textimg 208 131 "I")
         })
 
         (var cellimg (assoc page-resources 'cell-img))
-        (var textimg (assoc page-resources 'text-img))
-
-        (var cell-xs (+ cell-width cell-spacing-x))
-        (var ofs-x (+ 50 (* 0.5 (- 120 (* cell-xs (/ num-cells 2))))))
+        (var valimg (assoc page-resources 'val-img))
+        (var ofs-x (+ page-x (/ (- 160 (* per-row pitch)) 2)))
 
         ; Upper cells
         (if (or (ix update-state 1) (ix update-state 2)) {
-                (looprange i 0 (/ num-cells 2) {
-                        (draw-bat-cell (+ i 1) cellimg (+ ofs-x (* i cell-xs)) 48 2.8 4.2
+                (looprange i 0 half {
+                        (draw-bat-cell (+ i 1) cellimg (+ ofs-x (* i pitch)) page-y 2.8 4.2
                             (ix (ix curr-state 1) i) (ix (ix curr-state 2) i)
                         )
                 })
@@ -284,36 +306,36 @@
 
         ; Lower cells
         (if (or (ix update-state 3) (ix update-state 4)) {
-                (looprange i (/ num-cells 2) num-cells {
-                        (var ind0 (- i (/ num-cells 2)))
-                        (draw-bat-cell (+ i 1) cellimg (+ ofs-x (* ind0 cell-xs)) 96 2.8 4.2
+                (looprange i half num-cells {
+                        (var ind0 (- i half))
+                        (draw-bat-cell (+ i 1) cellimg (+ ofs-x (* ind0 pitch)) (+ page-y 57) 2.8 4.2
                             (ix (ix curr-state 3) ind0) (ix (ix curr-state 4) ind0)
                         )
                 })
         })
 
         (if (ix update-state 5)
-            (ttf-txt-left textimg 252 46 (str-from-n (ix curr-state 5) "%.0fC"))
+            (ttf-txt-left valimg 257 46 (str-from-n (ix curr-state 5) "%.0fC"))
         )
 
         (if (ix update-state 6)
-            (ttf-txt-left textimg 252 63 (str-from-n (ix curr-state 6) "%.0fC"))
+            (ttf-txt-left valimg 257 63 (str-from-n (ix curr-state 6) "%.0fC"))
         )
 
         (if (ix update-state 7)
-            (ttf-txt-left textimg 252 80 (str-from-n (ix curr-state 7) "%.0f%%"))
+            (ttf-txt-left valimg 257 80 (str-from-n (ix curr-state 7) "%.0f%%"))
         )
 
         (if (ix update-state 8)
-            (ttf-txt-left textimg 252 97 (str-from-n (ix curr-state 8) "%.2fV"))
+            (ttf-txt-left valimg 257 97 (str-from-n (ix curr-state 8) "%.2fV"))
         )
 
         (if (ix update-state 9)
-            (ttf-txt-left textimg 252 114 (str-from-n (ix curr-state 9) "%.2fV"))
+            (ttf-txt-left valimg 257 114 (str-from-n (ix curr-state 9) "%.2fV"))
         )
 
         (if (ix update-state 10)
-            (ttf-txt-left textimg 252 131 (str-from-n (ix curr-state 10) "%.1fA"))
+            (ttf-txt-left valimg 257 131 (str-from-n (ix curr-state 10) "%.1fA"))
         )
 
         (setq page-3-state curr-state)
