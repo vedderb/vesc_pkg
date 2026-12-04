@@ -1,0 +1,14 @@
+Copyright 2026 Jeremy Maddox
+
+Charged Up's original code and modifications are licensed under the GNU
+General Public License, version 3 or (at your option) any later version.
+See LICENSE.txt for the full terms. Existing third-party code retains its
+original copyright and license notices.
+
+The VESC native interface header, vesc_c_if.h, is Copyright 2022 Benjamin
+Vedder and licensed under GPL-3.0-or-later. Its original notice is retained.
+The compat6 copy is from the upstream firmware 6.00 tag:
+https://github.com/vedderb/bldc/blob/4b822f0f944918957c55391ca0672925153f3fde/lispBM/c_libs/vesc_c_if.h
+
+Motor Wizard presets follow VESC Tool:
+https://github.com/vedderb/vesc_tool/blob/53dd253c9e3b60a38584d776d4dadcc14b51b0a4/mobile/SetupWizardFoc.qml
