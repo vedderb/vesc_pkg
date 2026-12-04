@@ -44,6 +44,8 @@
         <file>vesc_x3_bridge/vesc_x3_bridge_stm_slave.vescpkg</file>
         <file>dash_vdisp/dash_vdisp.vescpkg</file>
         <file>slcan_adapter/slcan_adapter.vescpkg</file>
+        <file>cu_dash/cu_dash.vescpkg</file>
+        <file>cu_esc_base/cu_esc_base.vescpkg</file>
    </qresource>
 </RCC>
 

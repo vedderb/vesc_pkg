@@ -1,0 +1,2903 @@
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+import QtQuick.Layouts 1.15
+// The objects the host hands back are not usable until their types are
+// registered in this file's import scope: commands() returns a Commands,
+// and Connections cannot resolve onLispPrintReceived on a type the engine
+// has not been told about. Every other package ships these three lines.
+// VescIf is a singleton registered by this module, not a free-standing
+// context property. Without the import it resolves on desktop VESC Tool,
+// which also sets it on the root context, and not on mobile, which does
+// not - so the same page worked on a cable and threw "VescIf is not
+// defined" on a phone. The probe below reported "context: Utility",
+// which is the tell: Utility was there because its module was imported
+// and VescIf was not because its module was not.
+import Vedder.vesc.vescinterface 1.0
+import Vedder.vesc.utility 1.0
+import Vedder.vesc.commands 1.0
+import Vedder.vesc.configparams 1.0
+
+Item {
+    id: screenSettings
+    anchors.fill: parent
+    property color okText: Utility.isDarkMode() ? "#6c6" : "#2e7d32"
+    property color errText: Utility.isDarkMode() ? "#e66" : "#c62828"
+
+    property var bikeActModel: ["Nothing","Mode up","Mode down","Mode cycle","Next page","Previous page","Home page","Toggle mode chip","Signal left","Signal right","Hazards","Headlight","Horn","Cruise","Reset trip","Night mode","Reverse","Brighter","Dimmer","Walk assist","Hold reverse","Choose controller","Release for VESC Tool","BMS link on/off","Mode 1","Mode 2","Mode 3","Neutral","Link lights off","Link brake light","Controller logging","CU Wheelie arm"]
+    // Keep numeric action IDs stable while showing their Cart behavior.
+    property var actModel: bikeActModel.slice()
+    function refreshActionLabels(cart) {
+        var boxes = [aUpS, aUpL, aDnS, aDnL, a3S, a3L]
+        var selected = boxes.map(function (box) { return box ? box.currentIndex : -1 })
+        var a = bikeActModel.slice()
+        if (cart) {
+            a[8] = "Mode up"; a[9] = "Mode down"
+            a[10] = "Choose controller"; a[11] = "BMS link on/off"
+            a[16] = "Mode cycle"
+            a[13] = "Nothing (Cart mode)"; a[19] = "Nothing (Cart mode)"
+            a[20] = "Nothing (Cart mode)"; a[31] = "Nothing (Cart mode)"
+        }
+        actModel = a
+        // A replaced ComboBox model may reset its selection; retain action IDs.
+        for (var i = 0; i < boxes.length; i++) {
+            if (boxes[i]) boxes[i].currentIndex = selected[i]
+        }
+    }
+    property var srcModel: ["Speed","Motor temp","Controller temp","Amps","Battery volts","Charge %","Power kW","Duty","Pack temp","Trip","Odometer","Efficiency","Energy Wh","Amp hours","Fault","Off","Motor 2 temp","Ctrl 2 temp","Amps 2","Amps total","Motor max","Ctrl max","Peak amps","Charged Wh","Pitch","Battery amps"]
+    property var colModel: ["White","Green","Cyan","Blue","Red","Yellow","Magenta","Orange"]
+    property bool loading: false
+    // the Cart layout is picked in the orientation shown
+    property bool cartLayout: vert.checked ? vstyleBox.currentIndex === 6 : styleBox.currentIndex === 6
+    property var cfgParts: []
+    property bool touched: false
+    property var colVals: [16777215,65280,65535,255,16711680,16776960,16711935,16744448]
+    // the cart screen's own palette, in its order, so a display set up
+    // here matches one of the Arduino carts rather than merely resembling it
+    // and eight more (2026-10-24), each checked on the panel under the cart
+    // layout both ways up and under Instrument with the theme on: all dark
+    // enough for the white numbers and the bright readings to keep their
+    // contrast. After the Arduino five, so a saved choice keeps its place.
+    property var themeModel: ["Black","Slate","Plum","Forest","Burgundy","Navy","Royal","Teal","Indigo","Olive","Espresso","Rust","Graphite"]
+    property var themeVals: [0,1976635,2955581,993823,2953498,925509,1780331,733238,2365002,2502162,2825492,3872268,2829875]
+
+    // Every change saves itself, a moment after the last one. Changes used
+    // to go live on the display and stay only until it was switched off
+    // unless Save was pressed - and nobody presses Save: a new background
+    // came back as the old one after a power cycle (2026-10-06). One save
+    // takes about a third of a second, so a burst of changes is one save.
+    Timer { id: saveLater; interval: 1500; repeat: false
+        onTriggered: saveSettings() }
+
+    // The interface object, found once rather than named blindly.
+    //
+    // VescIf is a context property, and which properties the host sets
+    // differs between builds: on VESC Tool mobile every call through VescIf
+    // came back "ReferenceError: VescIf is not defined" while the same UI
+    // worked on the desktop over USB. Rather than assume a name, try the
+    // ones a VESC Tool is known to set and keep whichever answers, so a
+    // build that spells it differently still gets a working settings page.
+    property var vesc: null
+    property string ctxNote: ""
+
+    function findVesc() {
+        var tries = [
+            ["VescIf",  function() { return VescIf }],
+            ["QmlUi",   function() { return QmlUi }],
+            ["Utility", function() { return Utility }]
+        ]
+        var found = []
+        var pick = null
+        for (var i = 0; i < tries.length; i++) {
+            try {
+                var o = tries[i][1]()
+                if (o !== undefined && o !== null) {
+                    found.push(tries[i][0])
+                    if (pick === null && o.commands !== undefined) pick = o
+                }
+            } catch (e) { /* not defined in this build */ }
+        }
+        ctxNote = "context: " + (found.length ? found.join(" ") : "none")
+        return pick
+    }
+
+    function cmds() {
+        if (vesc === null) vesc = findVesc()
+        if (vesc === null) return null
+        try { return vesc.commands() } catch (e) { return null }
+    }
+
+    // Commands go out through a queue. The display drops, without a word, a
+    // REPL command that arrives within half a second of the one before (the
+    // firmware's own guard), so a size change's (refonts) right after its
+    // (def ...) never ran, and holding + on a spin box left the screen on
+    // whichever step happened to get through while this page showed the
+    // last - and the save a moment later kept the screen's (2026-10-24).
+    // What is sent together goes as one (progn ...), at most every 0.6 s. A
+    // refresher already waiting moves to the back instead of going twice,
+    // and a newer (def x ...) replaces one still waiting, so the last value
+    // is the one that lands and a (refonts) always comes after it.
+    property var sendQ: []
+    property double sentAt: 0
+    Timer { id: sendTick; interval: 30; repeat: false; onTriggered: flushQ() }
+
+    function send(c) {
+        var m = c.match(/^\(def (\S+) /)
+        // only a refresher with no arguments, like (refonts), is merged; two
+        // taps of an action with one, like (btn-run 4), are two actions
+        var bare = /^\(\S+\)$/.test(c)
+        var q = sendQ.filter(function (p) { return !(bare && p === c) && !(m && p.indexOf("(def " + m[1] + " ") === 0) })
+        q.push(c)
+        sendQ = q
+        if (!sendTick.running) {
+            sendTick.interval = Math.max(30, 600 - (Date.now() - sentAt))
+            sendTick.start()
+        }
+        // and the page's commands that set cfg- values themselves: a preset,
+        // Vertical, Flip 180 and Hardware buttons never saved on their own,
+        // so they were lost at power off unless something else came after
+        if (/^\((def cfg-|preset |vpreset |set-vertical |set-flip |set-btn-en |set-cart-mode )/.test(c)) {
+            cfgGeneration++; touched = true; cfgSaveMessage = ""
+            status.text = "Changes pending..."
+            saveLater.restart()
+        }
+    }
+
+    function flushQ() {
+        if (sendQ.length === 0) return
+        // as many as fit in one command; the REPL takes about 500 bytes
+        var q = sendQ, batch = [], len = 8
+        while (q.length > 0 && (batch.length === 0 || len + q[0].length + 1 < 480)) {
+            var c = q.shift(); batch.push(c); len += c.length + 1
+        }
+        sendQ = q
+        var cmd = batch.length === 1 ? batch[0] : "(progn " + batch.join(" ") + ")"
+        var cm = cmds()
+        if (cm === null) { status.text = "no VESC interface - " + ctxNote; sendQ = []; return }
+        try { cm.lispSendReplCmd(cmd) }
+        catch (e) { status.text = "error: " + e + " - " + ctxNote; sendQ = []; return }
+        sentAt = Date.now()
+        if (sendQ.length > 0) { sendTick.interval = 600; sendTick.start() }
+    }
+    function setModeButton(show) {
+        modeStrip.checked = show; powerModeButton.checked = show
+        setv("cfg-show-modestrip", show ? "true" : "false")
+    }
+    function setv(n,v) { touched = true; send("(def " + n + " " + v + ")") }
+    function setf(n,v) { touched = true; send("(def " + n + " " + v + ".0)") }
+
+    property var powerState: null
+    property double powerHeard: 0
+    property bool powerFresh: false
+    property bool powerTyping: false
+    property int powerEditRevision: -1
+    property string powerMessage: "Reading controller package..."
+    property bool powerReady: powerFresh && powerState !== null && powerState.live && powerState.pending === 0
+
+    function powerText(units, state) {
+        return (units / (state.field === 0 ? 100 : (state.unit === 0 ? 160.9344 : 100))).toFixed(2)
+    }
+    function screenReply(str) {
+        str = str.trim()
+        if (str.indexOf("CUDASH-") === 0) str = str.substring(7).trim()
+        // Lisp print quotes strings; VESC Tool delivers the prefix and quotes.
+        // Decode the complete string, so trailing garbage still fails validation.
+        if (str.charAt(0) === '"') {
+            try { str = JSON.parse(str) } catch (error) { return "" }
+            if (typeof str !== "string") return ""
+        }
+        return str
+    }
+    function receivePower(str) {
+        str = screenReply(str)
+        if (str.indexOf("PMUI:") !== 0) return false
+        var parts = str.substring(5).split(";")
+        var fields = parts[0].split(",")
+        if (parts.length < 2 || fields.some(function(v) { return !/^-?\d+$/.test(v) })) return true
+        var n = fields.map(Number)
+        if (n.length !== 10 || n.some(function(v) { return !isFinite(v) || Math.floor(v) !== v })) return true
+        if (n[0] < 1 || n[1] < 0 || n[1] > 2 || [0,4].indexOf(n[2]) < 0 ||
+            [0,1].indexOf(n[6]) < 0 || n[7] < 0 || n[7] > 2 ||
+            [0,1].indexOf(n[8]) < 0 || [0,1].indexOf(n[9]) < 0) return true
+        var hi = n[2] === 4 ? 25000 : 10000
+        var lo = n[2] === 4 ? 100 : 0
+        if (n[3] !== -1 && (n[3] < lo || n[3] > hi)) return true
+        if (n[4] < 0 || n[4] > hi || (n[5] !== -1 && (n[5] < lo || n[5] > hi))) return true
+        powerState = { revision:n[0], mode:n[1], field:n[2], current:n[3], value:n[4],
+                       base:n[5], dirty:n[6] === 1, pending:n[7], live:n[8] === 1, unit:n[9] }
+        powerHeard = Date.now()
+        powerFresh = true
+        powerModeChoice.currentIndex = n[1]
+        powerMessage = parts.slice(1).join(";")
+        if (!powerTyping) powerInput.text = n[3] < 0 ? "" : powerText(n[4], powerState)
+        else if (powerEditRevision !== n[0]) powerMessage = "Changed elsewhere. Reload before editing."
+        return true
+    }
+    function powerAction(action, value) {
+        if (!powerFresh || powerState === null) { powerMessage = "Waiting for screen reply..."; return }
+        // A draft typed before a touchscreen/controller edit must not overwrite it.
+        var revision = powerTyping ? powerEditRevision : powerState.revision
+        if (action === 0) { powerTyping = false; revision = powerState.revision }
+        if (revision !== powerState.revision) { powerMessage = "Changed elsewhere. Reload before editing."; return }
+        if (!isFinite(value) || Math.floor(value) !== value) return
+        send("(pm-ui-command " + revision + " " + action + " " + value + ")")
+        powerFresh = false
+        powerMessage = action === 4 || action === 5 ? "Saving / reading back..." : "Waiting for package..."
+        powerTyping = false
+    }
+    function powerApplyInput() {
+        if (!powerReady) return
+        var text = powerInput.text.trim()
+        if (!/^\d+(\.\d{1,2})?$/.test(text)) { powerMessage = "Enter a number with up to two decimal places."; return }
+        var s = powerState
+        // Re-entering the displayed value preserves its exact canonical value.
+        var value = Number(text) === Number(powerText(s.value, s)) ? s.value :
+            Math.round(Number(text) * (s.field === 0 ? 100 : (s.unit === 0 ? 160.9344 : 100)))
+        if (value < (s.field === 4 ? 100 : 0) || value > (s.field === 4 ? 25000 : 10000)) {
+            powerMessage = s.field === 0 ? "Power must be 0–100%." : "Enter a valid speed or choose Controller max."
+            return
+        }
+        powerAction(5, value)
+    }
+    function powerStep(direction) {
+        if (!powerReady || powerTyping) return
+        var s = powerState, value = s.value + direction * 100
+        if (s.field === 4 && s.unit === 0)
+            // Step the canonical km/h value; rounded display text must not change it.
+            value = s.value + direction * Math.round(160.9344)
+        powerAction(3, Math.max(s.field === 4 ? 100 : 0, Math.min(s.field === 4 ? 25000 : 10000, value)))
+    }
+    Timer {
+        interval: 1000; repeat: true
+        running: screenSettings.visible && (pageSel.currentIndex === 3 || pageSel.currentIndex === 4)
+        triggeredOnStart: true
+        onTriggered: {
+            if (Date.now() - powerHeard > 3500) { powerFresh = false; powerMessage = "Waiting for screen reply..." }
+            send("(pm-ui-poll)")
+        }
+    }
+
+
+    // Each read has its own token. Partial, delayed and interleaved dumps never
+    // populate controls. These reads do not write settings back to the screen.
+    property int cfgToken: Date.now() % 1000000
+    property bool cfgFresh: false
+    property double cfgHeard: 0
+    property int cfgReadToken: 0
+    property int cfgReadGeneration: 0
+    property double cfgReadAt: 0
+    property int cfgGeneration: 0
+    property int cfgSaveToken: 0
+    property int cfgSaveGeneration: 0
+    property double cfgSaveAt: 0
+    property bool cfgSaveAgain: false
+    property string cfgSaveMessage: ""
+    property bool nightActive: false
+    function editingText(item) {
+        if (item.activeFocus && item.visible && item.enabled && item.readOnly !== true &&
+            item.text !== undefined && typeof item.selectAll === "function") return true
+        for (var i = 0; i < item.children.length; i++)
+            if (editingText(item.children[i])) return true
+        return false
+    }
+    function requestConfig(force) {
+        if (cfgSaveToken || sendQ.length || saveLater.running) return
+        if (cfgReadToken && Date.now() - cfgReadAt < 8000) return
+        cfgReadToken = ++cfgToken; cfgReadGeneration = cfgGeneration
+        cfgReadAt = Date.now(); cfgParts = []
+        send("(cfg-ui-dump " + cfgReadToken + ")")
+    }
+    function saveSettings() {
+        saveLater.stop()
+        if (cfgSaveToken) { cfgSaveAgain = true; return }
+        cfgSaveToken = ++cfgToken; cfgSaveGeneration = cfgGeneration
+        cfgSaveAt = Date.now(); cfgSaveMessage = "Saving..."
+        status.text = cfgSaveMessage
+        send("(cfg-ui-save " + cfgSaveToken + ")")
+    }
+    function receiveConfig(str) {
+        str = screenReply(str)
+        var saved = str.match(/^CUSAVE:(\d+),([01])$/)
+        if (saved) {
+            if (Number(saved[1]) !== cfgSaveToken || !cfgSaveToken) return true
+            cfgSaveToken = 0
+            if (saved[2] === "1") {
+                if (cfgSaveGeneration === cfgGeneration) {
+                    touched = false; cfgSaveMessage = "Saved on screen"
+                } else cfgSaveMessage = "Changes pending..."
+            } else cfgSaveMessage = "Save failed. Changes may not survive a restart."
+            status.text = cfgSaveMessage
+            cfgReadToken = 0
+            if (cfgSaveAgain) { cfgSaveAgain = false; saveLater.restart() }
+            else requestConfig(false)
+            return true
+        }
+        // Reject the whole read if any of its chunks is malformed or conflicts
+        // with a duplicate. Never accept a numeric prefix from damaged text.
+        var header = str.match(/^CUCFG:(\d+),/)
+        if (header) {
+            if (Number(header[1]) !== cfgReadToken || !cfgReadToken) return true
+            var chunk = str.match(/^CUCFG:(\d+),([0-5]):(-?\d+(?:\.\d+)?(?:,-?\d+(?:\.\d+)?)*)$/)
+            if (!chunk) { cfgReadToken = 0; cfgParts = []; return true }
+            var idx = Number(chunk[2]), values = chunk[3].split(",")
+            if (values.length !== [20,20,20,20,21,3][idx] ||
+                values.some(function(v) { return !isFinite(Number(v)) }) ||
+                (cfgParts[idx] !== undefined && cfgParts[idx].join(",") !== values.join(","))) {
+                cfgReadToken = 0; cfgParts = []; return true
+            }
+            cfgParts[idx] = values
+            return true
+        }
+        var end = str.match(/^CUEND:(\d+),([01]),([01])$/)
+        if (!end) return false
+        if (Number(end[1]) !== cfgReadToken || !cfgReadToken) return true
+        cfgReadToken = 0
+        var all = []
+        for (var i = 0; i < 6; i++) {
+            if (cfgParts[i] === undefined) return true
+            all = all.concat(cfgParts[i])
+        }
+        // Validate the whole reply before using it as connection evidence.
+        // Keep polling while typing, but never replace an unfinished draft.
+        cfgHeard = Date.now()
+        if (cfgReadGeneration !== cfgGeneration || saveLater.running || cfgSaveToken) return true
+        if (editingText(screenSettings)) {
+            status.text = cfgSaveMessage || "Screen connected. Finish editing to refresh."
+            return true
+        }
+        cfgFresh = true
+        applyCfg(all)
+        statusTest.checked = end[2] === "1"
+        nightActive = end[3] === "1"
+        return true
+    }
+    Timer {
+        id: cfgTick; interval: 3000; repeat: true; running: screenSettings.visible
+        onTriggered: {
+            if (cfgSaveToken && Date.now() - cfgSaveAt > 12000) {
+                cfgSaveToken = 0; cfgSaveAgain = false; saveLater.stop()
+                cfgSaveMessage = "Save not confirmed. Reconnect, Read, then retry if needed."
+                status.text = cfgSaveMessage
+            }
+            if (cfgHeard && Date.now() - cfgHeard > 9000) {
+                cfgFresh = false
+                if (!cfgSaveMessage || cfgSaveMessage === "Saved on screen") {
+                    cfgSaveMessage = ""
+                    status.text = "Waiting for screen. Settings may be out of date."
+                }
+            }
+            requestConfig(false)
+        }
+    }
+
+    function applyCfg(v) {
+        if (v.length !== 104) { status.text = "short config"; return }
+        loading = true
+        var n = function(k){ return parseInt(v[k]) }
+        var f = function(k){ return Math.round(parseFloat(v[k])) }
+        var ci = function(k){
+            var t = parseInt(v[k])
+            for (var j = 0; j < colVals.length; j++)
+                if (colVals[j] === t) return j
+            return 0
+        }
+        var ti = function(k){
+            var t = parseInt(v[k])
+            for (var j = 0; j < themeVals.length; j++)
+                if (themeVals[j] === t) return j
+            return 0
+        }
+        arcSrc.currentIndex=n(0)
+        arcMin.value=f(1)
+        arcMax.value=f(2)
+        tlSrc.currentIndex=n(3)
+        tlMin.value=f(4)
+        tlMax.value=f(5)
+        trSrc.currentIndex=n(6)
+        trMin.value=f(7)
+        trMax.value=f(8)
+        s6Src.currentIndex=n(68)
+        s6Min.value=f(69)
+        s6Max.value=f(70)
+        s7Src.currentIndex=n(71)
+        s7Min.value=f(72)
+        s7Max.value=f(73)
+        s8Src.currentIndex=n(74)
+        s8Min.value=f(75)
+        s8Max.value=f(76)
+        s6Col.currentIndex=ci(77)
+        s7Col.currentIndex=ci(78)
+        s8Col.currentIndex=ci(79)
+        blSrc.currentIndex=n(9)
+        blMin.value=f(10)
+        blMax.value=f(11)
+        brSrc.currentIndex=n(12)
+        brMin.value=f(13)
+        brMax.value=f(14)
+        barFill.currentIndex=n(16)
+        barMin.value=f(17)
+        barMax.value=f(18)
+        uSpeed.currentIndex=n(19)
+        uTemp.currentIndex=n(20)
+        uDist.currentIndex=n(21)
+        dmot.value=n(94)
+        dbat.value=n(95)
+        dspd.value=n(96)
+        dbrk.value=n(97)
+        fontFam.currentIndex=n(91)
+        bgCol.currentIndex=ti(92)
+        accCol.currentIndex=ti(93)
+        fsSm.value=n(24)
+        fsLg.value=n(25)
+        fsXl.value=n(26)
+        hz.value=f(28)
+        tlCol.currentIndex=ci(31)
+        trCol.currentIndex=ci(32)
+        blCol.currentIndex=ci(33)
+        brCol.currentIndex=ci(34)
+        arcCol.currentIndex=ci(35)
+        cValue.currentIndex=ci(36)
+        cUnit.currentIndex=ci(37)
+        m1mot.value=n(38)
+        m1bat.value=n(39)
+        m2mot.value=n(40)
+        m2bat.value=n(41)
+        m3mot.value=n(42)
+        m3bat.value=n(43)
+        styleBox.currentIndex=n(44)
+        vstyleBox.currentIndex=n(45)
+        iconBox.currentIndex=n(46)
+        lblMain.currentIndex=n(47)
+        lblSlot.currentIndex=n(48)
+        btnUp.value=n(49)
+        btnDn.value=n(50)
+        btn3.value=n(51)
+        aUpS.currentIndex=n(52)
+        aUpL.currentIndex=n(53)
+        aDnS.currentIndex=n(54)
+        aDnL.currentIndex=n(55)
+        a3S.currentIndex=n(56)
+        a3L.currentIndex=n(57)
+        if (v.length > 101) whlPage.currentIndex = n(101)
+        // Common pin and icon size were never read back, so
+        // the boxes always showed 7 and 26 and one nudge wrote
+        // a pin over whatever the screen really had
+        if (v.length > 103) { btnGnd.value = n(102); iconSize.value = n(103) }
+        modePos.currentIndex=n(58) + 1
+        modeSize.value=n(59)
+        modeDx.value=n(60)
+        modeDy.value=n(61)
+        chanBox.value=n(63)
+        stX.value=n(64)
+        stY.value=n(65)
+        p2Style.currentIndex=n(66)
+        barCol.currentIndex=ci(67)
+        m1spd.value=n(84)
+        m2spd.value=n(85)
+        m3spd.value=n(86)
+        m1brk.value=n(87)
+        m2brk.value=n(88)
+        m3brk.value=n(89)
+        kidMph.value=f(82)
+        kidW.value=f(83)
+        blStep.value=n(90)
+        blDay.value=Math.round(parseFloat(v[80]) * 100)
+        blNight.value=Math.round(parseFloat(v[81]) * 100)
+        escId.value=n(29)
+        var sb=n(22)
+        cruiseCancel.checked=(sb & 131072) !== 0
+        modeStrip.checked=(sb & 1024) !== 0
+        powerModeButton.checked=modeStrip.checked
+        esc2En.checked=(sb & 2048) !== 0
+        statusOn.checked=(sb & 4096) !== 0
+        btnEn.checked=(sb & 512) !== 0
+        p2Show.checked=(sb & 128) !== 0
+        autoChg.checked=(sb & 65536) !== 0
+        splashOn.checked=(sb & 524288) !== 0
+        revEn.checked=(sb & 1048576) === 0   // stored inverted
+        simpleMode.checked=(sb & 2097152) !== 0
+        dEn.checked=n(98) === 1
+        themeAll.checked=n(99) === 1
+        // The direct Bluetooth flag was the one setting this
+        // page could write but never read: cfg-dump did not
+        // carry it, so the box rendered unchecked even on a
+        // dash that was using the link - which it always is
+        // once a controller has been picked on screen, since
+        // vb-use turns it on.
+        vbEn.checked=n(100) === 1
+        vert.checked=n(23) === 1
+        flip2.checked=n(30) === 1
+        loading = false
+        status.text = cfgSaveMessage || "Synced with screen"
+    }
+
+    // Read-back is isolated in a Loader: if onLispPrintReceived is not the
+    // right signal on this VESC Tool build, only this fails and the rest of
+    // the page still renders.
+    Loader {
+        id: rb
+        active: false
+        sourceComponent: Component {
+            Item {
+                Timer { interval: 1800; running: true; repeat: false
+                        onTriggered: requestConfig(false) }
+                Connections {
+                    // through the same lookup as everything else, so a
+                    // build that does not expose VescIf loses the
+                    // read-back rather than throwing on every frame
+                    target: vesc === null ? null : vesc.commands()
+                    function onLispPrintReceived(str) {
+                        if (receivePower(str) || receiveConfig(str)) return
+                        if (/KIDS:(on|off)/i.test(str) && str.indexOf("(") < 0) {
+                            kidNote.text = /KIDS:off/i.test(str) ? "Kids mode is off" : "Kids mode is still on"
+                            return
+                        }
+                        var vb = str.indexOf("VBLIST:")
+                        if (vb >= 0) {
+                            var raw = str.substring(vb + 7).trim()
+                            var out = []
+                            var parts = raw.split(";")
+                            for (var k = 0; k < parts.length; k++) {
+                                if (parts[k].length < 5) continue
+                                var f = parts[k].split(",")
+                                var nm = (f[1] && f[1] !== "?") ? f[1] : "unknown"
+                                out.push(f[0] + "   " + nm + "   " + f[2] + " dBm")
+                            }
+                            out.sort(function(a, b) {
+                                var av = a.indexOf("VESC") >= 0 ? 0 : 1
+                                var bv = b.indexOf("VESC") >= 0 ? 0 : 1
+                                return av - bv
+                            })
+                            vbList.model = out
+                            vbStatus.text = out.length + " devices"
+                            return
+                        }
+
+                        // the dump arrives in numbered chunks, since one long
+                        // line gets truncated on the way through the console
+                        if (str.indexOf("THEMEOUT:") >= 0) {
+                            themeCode.text = str.substring(str.indexOf("THEMEOUT:") + 9).trim()
+                            themeCode.selectAll()
+                            themeStatus.text = "this display's theme - copy it"
+                            return
+                        }
+                        if (str.indexOf("THEME:") >= 0) {
+                            var tm = str.substring(str.indexOf("THEME:") + 6).trim()
+                            themeStatus.text = tm === "ok" ? "theme imported and saved"
+                                                           : "not imported: " + tm
+                            themeStatus.color = tm === "ok" ? okText : errText
+                            return
+                        }
+
+
+                    }
+
+
+                }
+            }
+        }
+    }
+
+    Component.onCompleted: { vesc = findVesc(); rb.active = true }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 8
+        spacing: 8
+        RowLayout {
+            Layout.fillWidth: true
+            Label { text: "CU Dash"; font.bold: true }
+            Item { Layout.fillWidth: true }
+            Label { text: "Version {{VERSION}}"; font.pointSize: 9; opacity: 0.8 }
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    text: "Page"
+                    Layout.preferredWidth: 56
+                }
+                ComboBox {
+                    id: pageSel
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.preferredHeight: 40
+                    model: ["Dash page", "Ride page", "Charging", "Hardware", "Power Modes"]
+                    onCurrentIndexChanged: if (settingsScroll.contentItem)
+                        settingsScroll.contentItem.contentY = 0
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: pageSel.currentIndex === 3
+                Label {
+                    text: "Section"
+                    Layout.preferredWidth: 56
+                }
+                ComboBox {
+                    id: hardwareSection
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.preferredHeight: 40
+                    model: ["General", "Appearance", "Buttons", "Connections", "Advanced"]
+                    onCurrentIndexChanged: if (settingsScroll.contentItem)
+                        settingsScroll.contentItem.contentY = 0
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    id: status
+                    text: "Connecting to screen…"
+                    color: okText
+                    font.pointSize: 9
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 60
+                    wrapMode: Text.WordWrap
+                }
+                Button {
+                    text: "Read"
+                    visible: pageSel.currentIndex !== 4
+                    onClicked: {
+                        cfgReadToken = 0;
+                        requestConfig(true);
+                    }
+                }
+                Button {
+                    text: "Save"
+                    visible: pageSel.currentIndex !== 4
+                    onClicked: saveSettings()
+                }
+            }
+        }
+        ScrollView {
+            id: settingsScroll
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            contentWidth: availableWidth
+            clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            ColumnLayout {
+                width: settingsScroll.availableWidth
+                spacing: 12
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    font.pointSize: 9
+                    opacity: 0.8
+                    visible: pageSel.currentIndex !== 4
+                    text: "Screen settings save automatically."
+                }
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 0
+                    title: "Layout"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ComboBox {
+                                id: styleBox
+                                visible: !vert.checked
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredHeight: 40
+                                model: ["Instrument", "Twin ring", "Dual motor", "Tacho", "Flank", "Header", "Cart", "Custom"]
+                                onActivated: setv("cfg-style", currentIndex)
+                            }
+                            ComboBox {
+                                id: vstyleBox
+                                visible: vert.checked
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredHeight: 40
+                                model: ["Instrument", "Tacho", "Dual motor", "Flank", "Moto", "Scoobi", "Cart", "Custom"]
+                                onActivated: setv("cfg-vstyle", currentIndex)
+                            }
+                            Button {
+                                text: "Preset"
+                                Layout.preferredHeight: 40
+                                onClicked: {
+                                    if (vert.checked)
+                                        send("(vpreset " + vstyleBox.currentIndex + ")");
+                                    else
+                                        send("(preset " + styleBox.currentIndex + ")");
+                                }
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            CheckBox {
+                                id: vert
+                                text: "Vertical"
+                                onClicked: if (!loading)
+                                    send("(set-vertical " + (checked ? "true" : "false") + ")")
+                            }
+                            CheckBox {
+                                id: flip2
+                                text: "Flip 180"
+                                onClicked: if (!loading)
+                                    send("(set-flip " + (checked ? "true" : "false") + ")")
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            font.pointSize: 9
+                            opacity: 0.8
+                            text: "Preset restores the selected layout’s default readings. Choose a reading below to change its value, colour or range."
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 0
+                    Label {
+                        text: "Reading"
+                    }
+                    ComboBox {
+                        id: readoutChoice
+                        Layout.fillWidth: true
+                        model: ["Main reading", "Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 6", "Slot 7", "Slot 8", "Bottom meter"]
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 0 && readoutChoice.currentIndex === 0
+                    title: "Main reading"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ComboBox {
+                                id: arcSrc
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredHeight: 40
+                                model: srcModel
+                                onActivated: setv("cfg-arc-src", currentIndex)
+                            }
+                            ComboBox {
+                                id: arcCol
+                                Layout.preferredWidth: 104
+                                Layout.preferredHeight: 40
+                                model: colModel
+                                onActivated: setv("cfg-acc-arc", colVals[currentIndex])
+                            }
+                        }
+                        GridLayout {
+                            columns: screenSettings.width < 500 ? 2 : 4
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Range"
+                            }
+                            SpinBox {
+                                id: arcMin
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -200
+                                to: 2000
+                                editable: true
+                                onValueModified: setf("cfg-arc-min", value)
+                            }
+                            Label {
+                                text: "to"
+                            }
+                            SpinBox {
+                                id: arcMax
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -200
+                                to: 2000
+                                editable: true
+                                onValueModified: setf("cfg-arc-max", value)
+                            }
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 0 && readoutChoice.currentIndex === 1
+                    title: "Slot 1"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ComboBox {
+                                id: tlSrc
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredHeight: 40
+                                model: srcModel
+                                onActivated: setv("cfg-tl-src", currentIndex)
+                            }
+                            ComboBox {
+                                id: tlCol
+                                Layout.preferredWidth: 104
+                                Layout.preferredHeight: 40
+                                model: colModel
+                                onActivated: setv("cfg-acc-tl", colVals[currentIndex])
+                            }
+                        }
+                        GridLayout {
+                            columns: screenSettings.width < 500 ? 2 : 4
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Range"
+                            }
+                            SpinBox {
+                                id: tlMin
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -200
+                                to: 2000
+                                editable: true
+                                onValueModified: setf("cfg-tl-min", value)
+                            }
+                            Label {
+                                text: "to"
+                            }
+                            SpinBox {
+                                id: tlMax
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -200
+                                to: 2000
+                                editable: true
+                                onValueModified: setf("cfg-tl-max", value)
+                            }
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 0 && readoutChoice.currentIndex === 2
+                    title: "Slot 2"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ComboBox {
+                                id: trSrc
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredHeight: 40
+                                model: srcModel
+                                onActivated: setv("cfg-tr-src", currentIndex)
+                            }
+                            ComboBox {
+                                id: trCol
+                                Layout.preferredWidth: 104
+                                Layout.preferredHeight: 40
+                                model: colModel
+                                onActivated: setv("cfg-acc-tr", colVals[currentIndex])
+                            }
+                        }
+                        GridLayout {
+                            columns: screenSettings.width < 500 ? 2 : 4
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Range"
+                            }
+                            SpinBox {
+                                id: trMin
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -200
+                                to: 2000
+                                editable: true
+                                onValueModified: setf("cfg-tr-min", value)
+                            }
+                            Label {
+                                text: "to"
+                            }
+                            SpinBox {
+                                id: trMax
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -200
+                                to: 2000
+                                editable: true
+                                onValueModified: setf("cfg-tr-max", value)
+                            }
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 0 && readoutChoice.currentIndex === 3
+                    title: "Slot 3"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ComboBox {
+                                id: blSrc
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredHeight: 40
+                                model: srcModel
+                                onActivated: setv("cfg-bl-src", currentIndex)
+                            }
+                            ComboBox {
+                                id: blCol
+                                Layout.preferredWidth: 104
+                                Layout.preferredHeight: 40
+                                model: colModel
+                                onActivated: setv("cfg-acc-bl", colVals[currentIndex])
+                            }
+                        }
+                        GridLayout {
+                            columns: screenSettings.width < 500 ? 2 : 4
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Range"
+                            }
+                            SpinBox {
+                                id: blMin
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -200
+                                to: 2000
+                                editable: true
+                                onValueModified: setf("cfg-bl-min", value)
+                            }
+                            Label {
+                                text: "to"
+                            }
+                            SpinBox {
+                                id: blMax
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -200
+                                to: 2000
+                                editable: true
+                                onValueModified: setf("cfg-bl-max", value)
+                            }
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 0 && readoutChoice.currentIndex === 4
+                    title: "Slot 4"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ComboBox {
+                                id: brSrc
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredHeight: 40
+                                model: srcModel
+                                onActivated: setv("cfg-br-src", currentIndex)
+                            }
+                            ComboBox {
+                                id: brCol
+                                Layout.preferredWidth: 104
+                                Layout.preferredHeight: 40
+                                model: colModel
+                                onActivated: setv("cfg-acc-br", colVals[currentIndex])
+                            }
+                        }
+                        GridLayout {
+                            columns: screenSettings.width < 500 ? 2 : 4
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Range"
+                            }
+                            SpinBox {
+                                id: brMin
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -200
+                                to: 2000
+                                editable: true
+                                onValueModified: setf("cfg-br-min", value)
+                            }
+                            Label {
+                                text: "to"
+                            }
+                            SpinBox {
+                                id: brMax
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -200
+                                to: 2000
+                                editable: true
+                                onValueModified: setf("cfg-br-max", value)
+                            }
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 0 && readoutChoice.currentIndex === 5
+                    title: "Slot 6"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ComboBox {
+                                id: s6Src
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredHeight: 40
+                                model: srcModel
+                                onActivated: setv("cfg-s6-src", currentIndex)
+                            }
+                            ComboBox {
+                                id: s6Col
+                                Layout.preferredWidth: 104
+                                Layout.preferredHeight: 40
+                                model: colModel
+                                onActivated: setv("cfg-acc-s6", colVals[currentIndex])
+                            }
+                        }
+                        GridLayout {
+                            columns: screenSettings.width < 500 ? 2 : 4
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Range"
+                            }
+                            SpinBox {
+                                id: s6Min
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -200
+                                to: 2000
+                                editable: true
+                                onValueModified: setf("cfg-s6-min", value)
+                            }
+                            Label {
+                                text: "to"
+                            }
+                            SpinBox {
+                                id: s6Max
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -200
+                                to: 2000
+                                editable: true
+                                onValueModified: setf("cfg-s6-max", value)
+                            }
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 0 && readoutChoice.currentIndex === 6
+                    title: "Slot 7"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ComboBox {
+                                id: s7Src
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredHeight: 40
+                                model: srcModel
+                                onActivated: setv("cfg-s7-src", currentIndex)
+                            }
+                            ComboBox {
+                                id: s7Col
+                                Layout.preferredWidth: 104
+                                Layout.preferredHeight: 40
+                                model: colModel
+                                onActivated: setv("cfg-acc-s7", colVals[currentIndex])
+                            }
+                        }
+                        GridLayout {
+                            columns: screenSettings.width < 500 ? 2 : 4
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Range"
+                            }
+                            SpinBox {
+                                id: s7Min
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -200
+                                to: 2000
+                                editable: true
+                                onValueModified: setf("cfg-s7-min", value)
+                            }
+                            Label {
+                                text: "to"
+                            }
+                            SpinBox {
+                                id: s7Max
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -200
+                                to: 2000
+                                editable: true
+                                onValueModified: setf("cfg-s7-max", value)
+                            }
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 0 && readoutChoice.currentIndex === 7
+                    title: "Slot 8"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ComboBox {
+                                id: s8Src
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredHeight: 40
+                                model: srcModel
+                                onActivated: setv("cfg-s8-src", currentIndex)
+                            }
+                            ComboBox {
+                                id: s8Col
+                                Layout.preferredWidth: 104
+                                Layout.preferredHeight: 40
+                                model: colModel
+                                onActivated: setv("cfg-acc-s8", colVals[currentIndex])
+                            }
+                        }
+                        GridLayout {
+                            columns: screenSettings.width < 500 ? 2 : 4
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Range"
+                            }
+                            SpinBox {
+                                id: s8Min
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -200
+                                to: 2000
+                                editable: true
+                                onValueModified: setf("cfg-s8-min", value)
+                            }
+                            Label {
+                                text: "to"
+                            }
+                            SpinBox {
+                                id: s8Max
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -200
+                                to: 2000
+                                editable: true
+                                onValueModified: setf("cfg-s8-max", value)
+                            }
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 0 && readoutChoice.currentIndex === 8
+                    title: "Bottom meter"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Fill"
+                            }
+                            ComboBox {
+                                id: barFill
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredHeight: 40
+                                model: srcModel
+                                onActivated: setv("cfg-bar-fill", currentIndex)
+                            }
+                            ComboBox {
+                                id: barCol
+                                Layout.preferredWidth: 104
+                                Layout.preferredHeight: 40
+                                model: colModel
+                                onActivated: setv("cfg-acc-batt", colVals[currentIndex])
+                            }
+                        }
+                        GridLayout {
+                            columns: screenSettings.width < 500 ? 2 : 4
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Range"
+                            }
+                            SpinBox {
+                                id: barMin
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -200
+                                to: 2000
+                                editable: true
+                                onValueModified: setf("cfg-bar-min", value)
+                            }
+                            Label {
+                                text: "to"
+                            }
+                            SpinBox {
+                                id: barMax
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -200
+                                to: 2000
+                                value: 100
+                                editable: true
+                                onValueModified: setf("cfg-bar-max", value)
+                            }
+                        }
+                    }
+                }
+
+                CheckBox {
+                    id: slotHelp
+                    visible: pageSel.currentIndex === 0
+                    text: "Show layout slot guide"
+                }
+
+                Label {
+                    visible: pageSel.currentIndex === 0 && slotHelp.checked
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.WordWrap
+                    font.pointSize: 9
+                    opacity: 0.8
+                    text: "Instrument: slots 1–4 in the columns, 6–8 in the footer. Twin ring: slot 1 in the second ring, 2–4 below. Dual motor: slots 1–3 per motor. Tacho: slot 1 in the meter, 2–3 below. Flank: slots 1–2 in the meters, 3 below. Header: slots 1–4 across the top. Cart: slots 1–4 in the side panel. Set a slot to Off to hide it."
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 1
+                    title: "Ride page layout"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        CheckBox {
+                            id: p2Show
+                            text: "Show ride page"
+                            checked: true
+                            onClicked: if (!loading)
+                                setv("cfg-show-page2", checked ? "true" : "false")
+                        }
+                        ComboBox {
+                            id: p2Style
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.preferredHeight: 40
+                            model: ["Rows", "Odometer", "Diagnostic"]
+                            onActivated: setv("cfg-p2-style", currentIndex)
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            font.pointSize: 9
+                            text: "Rows: ten ride and thermal values. Odometer: distance first.\nDiagnostic: dense grid with the fault code."
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 2
+                    title: "Charging"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        CheckBox {
+                            id: autoChg
+                            text: "Switch to charging screen automatically"
+                            checked: true
+                            onClicked: if (!loading)
+                                setv("cfg-auto-charge", checked ? "true" : "false")
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            font.pointSize: 9
+                            opacity: 0.8
+                            text: "Shows the charging page while a connected BMS reports charging. After riding, it waits until you have been stopped for 20 seconds."
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 3 && hardwareSection.currentIndex === 0
+                    title: "Vehicle"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        RowLayout {
+                            Layout.fillWidth: true
+                            CheckBox {
+                                id: simpleMode
+                                text: "Cart mode"
+                                onCheckedChanged: refreshActionLabels(checked)
+                                onClicked: if (!loading) {
+                                    touched = true;
+                                    send("(set-cart-mode " + (checked ? "true" : "false") + ")");
+                                }
+                            }
+                            CheckBox {
+                                id: revEn
+                                text: "Allow reverse"
+                                checked: true
+                                enabled: !simpleMode.checked
+                                onClicked: if (!loading)
+                                    setv("cfg-rev-en", checked ? "true" : "false")
+                            }
+                        }
+                        Label {
+                            visible: simpleMode.checked
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            font.pointSize: 9
+                            opacity: 0.8
+                            text: "Cart mode hides bike-only controls and starts with the Cart layout. You can still choose any layout or theme. Saved button assignments are kept."
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: !simpleMode.checked
+                            Label {
+                                text: "Wheelie page"
+                            }
+                            ComboBox {
+                                id: whlPage
+                                Layout.fillWidth: true
+                                model: ["Off", "When CU Wheelie is found", "Always"]
+                                currentIndex: 1
+                                onActivated: setv("cfg-whl-page", currentIndex)
+                            }
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 3 && hardwareSection.currentIndex === 0
+                    title: "Units"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        GridLayout {
+                            columns: 2
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            columnSpacing: 12
+                            rowSpacing: 8
+                            Label {
+                                text: "Speed"
+                            }
+                            ComboBox {
+                                id: uSpeed
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                model: ["MPH", "km/h"]
+                                onActivated: setv("cfg-unit-speed", currentIndex)
+                            }
+                            Label {
+                                text: "Temperature"
+                            }
+                            ComboBox {
+                                id: uTemp
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                model: ["F", "C"]
+                                onActivated: setv("cfg-unit-temp", currentIndex)
+                            }
+                            Label {
+                                text: "Distance"
+                            }
+                            ComboBox {
+                                id: uDist
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                model: ["mi", "km"]
+                                onActivated: setv("cfg-unit-dist", currentIndex)
+                            }
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 3 && hardwareSection.currentIndex === 0
+                    title: "Brightness"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        GridLayout {
+                            columns: 2
+                            columnSpacing: 12
+                            rowSpacing: 8
+                            Layout.fillWidth: true
+                            Label {
+                                text: nightActive ? "Day" : "Day (active)"
+                            }
+                            SpinBox {
+                                id: blDay
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: 5
+                                to: 100
+                                value: 100
+                                onValueModified: {
+                                    send("(def cfg-bl-day " + (value / 100).toFixed(2) + ")");
+                                    send("(bl-apply)");
+                                }
+                            }
+                            Label {
+                                text: nightActive ? "Night (active)" : "Night"
+                            }
+                            SpinBox {
+                                id: blNight
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: 5
+                                to: 100
+                                value: 25
+                                onValueModified: {
+                                    send("(def cfg-bl-night " + (value / 100).toFixed(2) + ")");
+                                    send("(bl-apply)");
+                                }
+                            }
+
+                            Label {
+                                text: "Button step (%)"
+                            }
+                            SpinBox {
+                                id: blStep
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: 2
+                                to: 25
+                                value: 10
+                                onValueModified: setv("cfg-bl-step", value)
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            font.pointSize: 9
+                            opacity: 0.8
+                            text: "Brightness is a percentage. Assign Night mode to a button to switch while riding."
+                        }
+                        Button {
+                            text: nightActive ? "Use day brightness" : "Use night brightness"
+                            onClicked: send("(bl-toggle)")
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 3 && hardwareSection.currentIndex === 1
+                    title: "Colours"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        GridLayout {
+                            columns: 2
+                            columnSpacing: 12
+                            rowSpacing: 8
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Background"
+                            }
+                            ComboBox {
+                                id: bgCol
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                model: themeModel
+                                currentIndex: 1
+                                onActivated: setv("cfg-bg-col", themeVals[currentIndex])
+                            }
+                            Label {
+                                text: "Panel"
+                            }
+                            ComboBox {
+                                id: accCol
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                model: themeModel
+                                onActivated: setv("cfg-acc-col", themeVals[currentIndex])
+                            }
+                        }
+                        CheckBox {
+                            id: themeAll
+                            text: "Use these colours on every layout"
+                            onClicked: if (!loading)
+                                setv("cfg-theme-all", checked ? "true" : "false")
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            font.pointSize: 9
+                            opacity: 0.8
+                            text: "Cart and Custom always use these colours. Other layouts use them when the box above is checked."
+                        }
+                        GridLayout {
+                            columns: 2
+                            columnSpacing: 12
+                            rowSpacing: 8
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Values"
+                            }
+                            ComboBox {
+                                id: cValue
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                model: colModel
+                                onActivated: setv("cfg-c-value", colVals[currentIndex])
+                            }
+                            Label {
+                                text: "Units"
+                            }
+                            ComboBox {
+                                id: cUnit
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                model: colModel
+                                currentIndex: 5
+                                onActivated: setv("cfg-c-unit", colVals[currentIndex])
+                            }
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 3 && hardwareSection.currentIndex === 1
+                    title: "Text and icons"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        RowLayout {
+                            Layout.fillWidth: true
+                            CheckBox {
+                                id: splashOn
+                                text: "Boot splash"
+                                checked: true
+                                onClicked: if (!loading)
+                                    setv("cfg-splash", checked ? "true" : "false")
+                            }
+                        }
+                        Label {
+                            visible: cartLayout
+                            opacity: 0.7
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                            text: "Cart uses its own typeface and sizes."
+                        }
+                        GridLayout {
+                            columns: 2
+                            columnSpacing: 12
+                            rowSpacing: 8
+                            Layout.fillWidth: true
+                            visible: !cartLayout
+                            Label {
+                                text: "Label"
+                            }
+                            SpinBox {
+                                id: fsSm
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: 14
+                                to: 24
+                                value: 22
+                                onValueModified: {
+                                    setv("cfg-fs-sm", value);
+                                    send("(refonts)");
+                                }
+                            }
+                            Label {
+                                text: "Value"
+                            }
+                            SpinBox {
+                                id: fsLg
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: 24
+                                to: 50
+                                value: 46
+                                onValueModified: {
+                                    setv("cfg-fs-lg", value);
+                                    send("(refonts)");
+                                }
+                            }
+                            Label {
+                                text: "Main"
+                            }
+                            SpinBox {
+                                id: fsXl
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: 40
+                                to: 260
+                                value: 124
+                                onValueModified: {
+                                    setv("cfg-fs-xl", value);
+                                    send("(refonts)");
+                                }
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: !cartLayout
+                            Label {
+                                text: "Typeface"
+                            }
+                            ComboBox {
+                                id: fontFam
+                                Layout.fillWidth: true
+                                model: ["Rajdhani", "Montserrat"]
+                                onActivated: {
+                                    setv("cfg-font", currentIndex);
+                                    send("(refonts)");
+                                }
+                            }
+                        }
+                        GridLayout {
+                            columns: 2
+                            columnSpacing: 12
+                            rowSpacing: 8
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Main text"
+                            }
+                            ComboBox {
+                                id: lblMain
+                                Layout.fillWidth: true
+                                model: ["None", "Unit", "Label", "Both"]
+                                currentIndex: 1
+                                onActivated: setv("cfg-lbl-main", currentIndex)
+                            }
+                            Label {
+                                text: "Slot text"
+                            }
+                            ComboBox {
+                                id: lblSlot
+                                Layout.fillWidth: true
+                                model: ["None", "Unit", "Label", "Both"]
+                                currentIndex: 3
+                                onActivated: setv("cfg-lbl-slot", currentIndex)
+                            }
+                        }
+                        GridLayout {
+                            columns: 2
+                            columnSpacing: 12
+                            rowSpacing: 8
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Icons"
+                            }
+                            ComboBox {
+                                id: iconBox
+                                Layout.fillWidth: true
+                                model: ["Off", "On"]
+                                currentIndex: 1
+                                onActivated: setv("cfg-icons", currentIndex)
+                            }
+                            Label {
+                                text: "Size"
+                            }
+                            SpinBox {
+                                id: iconSize
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: 14
+                                to: 48
+                                value: 26
+                                onValueModified: {
+                                    setv("cfg-icon-size", value);
+                                    send("(refonts)");
+                                }
+                            }
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 3 && hardwareSection.currentIndex === 1
+                    title: "Share a theme"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        TextField {
+                            id: themeCode
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.preferredHeight: 40
+                            placeholderText: "CUP1-1E293B-000000-1-..."
+                            onAccepted: themeBtn.clicked()
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Button {
+                                id: themeBtn
+                                text: "Import"
+                                Layout.preferredHeight: 40
+                                onClicked: {
+                                    // only the characters a code is made of, so a
+                                    // stray quote cannot reach the interpreter
+                                    var c = themeCode.text.replace(/[^0-9A-Za-z-]/g, "");
+                                    if (c.length < 4) {
+                                        themeStatus.text = "paste a code first";
+                                        return;
+                                    }
+                                    themeStatus.text = "importing";
+                                    send("(cu-import \"" + c + "\")");
+                                }
+                            }
+                            Button {
+                                text: "Copy"
+                                Layout.preferredHeight: 40
+                                onClicked: {
+                                    themeStatus.text = "reading";
+                                    // a free layout has a position for everything,
+                                    // so it needs the longer of the two codes
+                                    send(styleBox.currentIndex === 7 || vstyleBox.currentIndex === 7 ? "(layout-export)" : "(theme-export)");
+                                }
+                            }
+                        }
+                        Label {
+                            id: themeStatus
+                            text: ""
+                            color: okText
+                            font.pointSize: 9
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            font.pointSize: 9
+                            opacity: 0.8
+                            text: "Import a theme code, or read this screen’s code to copy and share it."
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 3 && hardwareSection.currentIndex === 2
+                    title: "Button actions"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        RowLayout {
+                            Layout.fillWidth: true
+                            CheckBox {
+                                id: btnEn
+                                text: "Hardware buttons"
+                                checked: false
+                                onClicked: send("(set-btn-en " + (checked ? "true" : "false") + ")")
+                            }
+                        }
+                        ColumnLayout {
+                            visible: btnEn.checked
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            spacing: 4
+                            Label {
+                                text: "Top button"
+                                font.bold: true
+                                Layout.topMargin: 8
+                            }
+                            GridLayout {
+                                columns: 2
+                                Layout.fillWidth: true
+                                Label {
+                                    text: "Short press"
+                                }
+                                ComboBox {
+                                    id: aUpS
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    model: actModel
+                                    currentIndex: 8
+                                    onActivated: setv("cfg-btn-up-s", currentIndex)
+                                }
+                                Label {
+                                    text: "Long press"
+                                }
+                                ComboBox {
+                                    id: aUpL
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    model: actModel
+                                    currentIndex: 0
+                                    onActivated: setv("cfg-btn-up-l", currentIndex)
+                                }
+                            }
+                            Label {
+                                text: "Bottom button"
+                                font.bold: true
+                                Layout.topMargin: 8
+                            }
+                            GridLayout {
+                                columns: 2
+                                Layout.fillWidth: true
+                                Label {
+                                    text: "Short press"
+                                }
+                                ComboBox {
+                                    id: aDnS
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    model: actModel
+                                    currentIndex: 9
+                                    onActivated: setv("cfg-btn-dn-s", currentIndex)
+                                }
+                                Label {
+                                    text: "Long press"
+                                }
+                                ComboBox {
+                                    id: aDnL
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    model: actModel
+                                    currentIndex: 0
+                                    onActivated: setv("cfg-btn-dn-l", currentIndex)
+                                }
+                            }
+                            Label {
+                                text: "Centre button"
+                                font.bold: true
+                                Layout.topMargin: 8
+                            }
+                            GridLayout {
+                                columns: 2
+                                Layout.fillWidth: true
+                                Label {
+                                    text: "Short press"
+                                }
+                                ComboBox {
+                                    id: a3S
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    model: actModel
+                                    currentIndex: 3
+                                    onActivated: setv("cfg-btn-3-s", currentIndex)
+                                }
+                                Label {
+                                    text: "Long press"
+                                }
+                                ComboBox {
+                                    id: a3L
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    model: actModel
+                                    currentIndex: 10
+                                    onActivated: setv("cfg-btn-3-l", currentIndex)
+                                }
+                            }
+                        }
+                        CheckBox {
+                            id: cruiseCancel
+                            text: "Any button cancels cruise"
+                            visible: !simpleMode.checked
+                            checked: true
+                            onClicked: if (!loading)
+                                setv("cfg-cruise-cancel", checked ? "true" : "false")
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            font.pointSize: 9
+                            opacity: 0.8
+                            text: "Short and long presses can have different actions. With no long-press action, the short action runs immediately. CU IO Link switches are configured in their own package."
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 3 && hardwareSection.currentIndex === 2 && btnEn.checked
+                    title: "Button wiring"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        CheckBox {
+                            id: showPins
+                            text: "Edit GPIO pins"
+                        }
+                        GridLayout {
+                            visible: showPins.checked
+                            columns: 2
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Top"
+                            }
+                            SpinBox {
+                                id: btnUp
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: 0
+                                to: 48
+                                value: 15
+                                onValueModified: setv("cfg-btn-up", value)
+                            }
+                            Label {
+                                text: "Bottom"
+                            }
+                            SpinBox {
+                                id: btnDn
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: 0
+                                to: 48
+                                value: 16
+                                onValueModified: setv("cfg-btn-dn", value)
+                            }
+                            Label {
+                                text: "Common"
+                            }
+                            SpinBox {
+                                id: btnGnd
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -1
+                                to: 48
+                                value: 7
+                                onValueModified: setv("cfg-btn-gnd", value)
+                            }
+                            Label {
+                                text: "3rd"
+                            }
+                            SpinBox {
+                                id: btn3
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -1
+                                to: 48
+                                value: 6
+                                onValueModified: setv("cfg-btn-3", value)
+                            }
+                        }
+                        RowLayout {
+                            visible: showPins.checked
+                            Layout.fillWidth: true
+                            Button {
+                                text: "Apply"
+                                onClicked: send("(btn-init)")
+                            }
+                            Button {
+                                text: "Test"
+                                onClicked: send("(btn-mon)")
+                            }
+                        }
+                        Label {
+                            visible: showPins.checked
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            font.pointSize: 9
+                            opacity: 0.8
+                            text: "Leave the pins as supplied unless the wiring changed. Common −1 uses a physical ground."
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 3 && hardwareSection.currentIndex === 3
+                    title: "Controller Bluetooth"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        CheckBox {
+                            id: vbEn
+                            text: "Use a direct Bluetooth connection"
+                            // A cart has no link board - this connection is how it
+                            // talks to its controller at all - so it is shown, and
+                            // shown ticked, but not something to switch off by
+                            // accident while standing over the machine.
+                            enabled: !simpleMode.checked
+                            onClicked: if (!loading) {
+                                if (simpleMode.checked) {
+                                    checked = true;
+                                    return;
+                                }
+                                setv("cfg-vb-en", checked ? "true" : "false");
+                                if (checked)
+                                    send("(vb-start)");
+                                else {
+                                    send("(ble-disconnect)");
+                                }
+                            }
+                        }
+                        ColumnLayout {
+                            visible: vbEn.checked
+                            Layout.fillWidth: true
+                            ComboBox {
+                                id: vbList
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredHeight: 40
+                                model: []
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Button {
+                                    text: "Scan"
+                                    Layout.preferredHeight: 40
+                                    onClicked: {
+                                        vbStatus.text = "scanning...";
+                                        send("(vb-list)");
+                                        vbTimer.start();
+                                    }
+                                }
+                                Button {
+                                    text: "Connect"
+                                    Layout.preferredHeight: 40
+                                    enabled: vbList.count > 0
+                                    onClicked: {
+                                        var m = vbList.currentText.split(" ")[0];
+                                        vbStatus.text = "connecting to " + m;
+                                        send("(vb-use \"" + m + "\")");
+                                    }
+                                }
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: vbEn.checked
+                            Button {
+                                text: "Forget"
+                                onClicked: {
+                                    send("(vb-forget)");
+                                    vbStatus.text = "saved controller cleared";
+                                }
+                            }
+                            Button {
+                                text: "Status"
+                                onClicked: send("(vb-info)")
+                            }
+                            Label {
+                                id: vbStatus
+                                text: ""
+                                color: okText
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                font.pointSize: 9
+                            }
+                        }
+                        Label {
+                            visible: vbEn.checked
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            font.pointSize: 9
+                            opacity: 0.8
+                            text: "Choose a controller with Bluetooth. The screen remembers it and reconnects at startup. Lights and relay outputs require CU IO Link."
+                        }
+                        Timer {
+                            id: vbTimer
+                            interval: 6500
+                            repeat: false
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 3 && hardwareSection.currentIndex === 3
+                    title: "CU IO Link"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Button {
+                                text: "Forget link"
+                                onClicked: {
+                                    send("(link-forget)");
+                                    linkStatus.text = "forgotten - pairs with the next link it hears close by";
+                                }
+                            }
+                            Button {
+                                text: "Status"
+                                onClicked: send("(link-info)")
+                            }
+                        }
+                        Label {
+                            id: linkStatus
+                            text: ""
+                            color: okText
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            font.pointSize: 9
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            font.pointSize: 9
+                            opacity: 0.8
+                            text: "Pairs with the first nearby link. After replacing a link, forget the old pairing with only the new link powered nearby."
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 4
+                    title: "Power Modes"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        CheckBox {
+                            id: powerModeButton
+                            text: "Show mode button on dashboard"
+                            enabled: cfgFresh
+                            onClicked: if (!loading)
+                                setModeButton(checked)
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            font.pointSize: 9
+                            opacity: 0.8
+                            text: "Stop and select Neutral before saving. Limits are shared with the screen and CU app."
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Mode"
+                            }
+                            ComboBox {
+                                id: powerModeChoice
+                                Layout.fillWidth: true
+                                model: ["Mode 1", "Mode 2", "Mode 3"]
+                                currentIndex: powerState === null ? 0 : powerState.mode
+                                enabled: powerReady && !powerTyping && !powerState.dirty
+                                onActivated: powerAction(1, currentIndex)
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Button {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: "Power"
+                                highlighted: powerState !== null && powerState.field === 0
+                                enabled: powerReady && !powerTyping && !powerState.dirty
+                                onClicked: powerAction(2, 0)
+                            }
+                            Button {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: "Speed limit"
+                                highlighted: powerState !== null && powerState.field === 4
+                                enabled: powerReady && !powerTyping && !powerState.dirty
+                                onClicked: powerAction(2, 4)
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            text: powerState === null || powerState.field === 0 ? "Motor current (%)" : (powerState.unit === 0 ? "Speed limit (MPH)" : "Speed limit (KPH)")
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Button {
+                                text: "−"
+                                enabled: powerReady && !powerTyping
+                                onClicked: powerStep(-1)
+                            }
+                            TextField {
+                                id: powerInput
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 60
+                                enabled: powerFresh && powerState !== null && powerState.live && powerState.pending !== 2
+                                placeholderText: "Waiting for package"
+                                inputMethodHints: Qt.ImhFormattedNumbersOnly
+                                onTextEdited: {
+                                    if (!powerTyping)
+                                        powerEditRevision = powerState.revision;
+                                    powerTyping = true;
+                                }
+                                onAccepted: powerApplyInput()
+                            }
+                            Button {
+                                text: "+"
+                                enabled: powerReady && !powerTyping
+                                onClicked: powerStep(1)
+                            }
+                        }
+                        Button {
+                            visible: powerState !== null && powerState.field === 4
+                            text: "Controller max"
+                            enabled: powerReady && !powerTyping
+                            onClicked: powerAction(3, 25000)
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            text: !powerFresh || powerState === null || !powerState.live ? "Saved value: unavailable" : "Saved in controller: " + (powerState.field === 4 && powerState.current === 25000 ? "Controller max" : powerText(powerState.current, powerState) + (powerState.field === 0 ? "%" : (powerState.unit === 0 ? " MPH" : " KPH")))
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            text: powerMessage
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Button {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: "Reload"
+                                enabled: powerFresh && powerState !== null && powerState.pending !== 2
+                                onClicked: powerAction(0, 0)
+                            }
+                            Button {
+                                id: powerSaveButton
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: "Save"
+                                enabled: powerReady && (powerTyping || powerState.dirty)
+                                onClicked: {
+                                    if (powerTyping)
+                                        powerApplyInput();
+                                    else
+                                        powerAction(4, 0);
+                                }
+                            }
+                        }
+                        CheckBox {
+                            id: powerHelp
+                            text: "About these limits"
+                        }
+                        Label {
+                            visible: powerHelp.checked
+                            font.pointSize: 9
+                            opacity: 0.8
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            text: "Power is a percentage of the controller's configured motor-current limit. Speed uses the screen's MPH/KPH setting. If another editor changes a value, Reload before saving."
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 3 && hardwareSection.currentIndex === 1
+                    title: "Mode button position"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        GridLayout {
+                            columns: 2
+                            columnSpacing: 12
+                            rowSpacing: 8
+                            Layout.fillWidth: true
+                            CheckBox {
+                                id: modeStrip
+                                Layout.columnSpan: 2
+                                text: "Show mode button on dashboard"
+                                onClicked: if (!loading)
+                                    setModeButton(checked)
+                            }
+                            Label {
+                                text: "Size"
+                            }
+                            SpinBox {
+                                id: modeSize
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: 20
+                                to: 90
+                                value: 48
+                                onValueModified: setv("cfg-mode-size", value)
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Corner"
+                                Layout.preferredWidth: 56
+                            }
+                            ComboBox {
+                                id: modePos
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredHeight: 40
+                                model: ["Auto", "Top left", "Top centre", "Top right", "Middle left", "Centre", "Middle right", "Bottom left", "Bottom centre", "Bottom right"]
+                                currentIndex: 2
+                                onActivated: setv("cfg-mode-pos", currentIndex - 1)
+                            }
+                        }
+                        GridLayout {
+                            columns: 2
+                            columnSpacing: 12
+                            rowSpacing: 8
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Offset X"
+                                Layout.preferredWidth: 56
+                            }
+                            SpinBox {
+                                id: modeDx
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -240
+                                to: 240
+                                stepSize: 10
+                                editable: true
+                                value: 0
+                                onValueModified: setv("cfg-mode-dx", value)
+                            }
+                            Label {
+                                text: "Offset Y"
+                            }
+                            SpinBox {
+                                id: modeDy
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -240
+                                to: 240
+                                stepSize: 10
+                                editable: true
+                                value: 0
+                                onValueModified: setv("cfg-mode-dy", value)
+                            }
+                            Button {
+                                text: "Auto"
+                                onClicked: {
+                                    modePos.currentIndex = 0;
+                                    modeDx.value = 0;
+                                    modeDy.value = 0;
+                                    setv("cfg-mode-pos", -1);
+                                    setv("cfg-mode-dx", 0);
+                                    setv("cfg-mode-dy", 0);
+                                }
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            font.pointSize: 9
+                            opacity: 0.8
+                            text: "Tap the button to change modes. Auto uses the layout’s position; offsets move it from there. Tacho uses its own mode indicator."
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 3 && hardwareSection.currentIndex === 1 && !simpleMode.checked
+                    title: "Status strip"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        RowLayout {
+                            Layout.fillWidth: true
+                            CheckBox {
+                                id: statusOn
+                                text: "Show indicators"
+                                onClicked: if (!loading)
+                                    setv("cfg-show-status", checked ? "true" : "false")
+                            }
+                            CheckBox {
+                                id: statusTest
+                                text: "Test all on"
+                                onClicked: if (!loading)
+                                    setv("cfg-status-test", checked ? "true" : "false")
+                            }
+                        }
+                        GridLayout {
+                            columns: 2
+                            columnSpacing: 12
+                            rowSpacing: 8
+                            Layout.fillWidth: true
+                            Label {
+                                text: "X"
+                            }
+                            SpinBox {
+                                id: stX
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -1
+                                to: 460
+                                value: -1
+                                stepSize: 10
+                                editable: true
+                                onValueModified: setv("cfg-status-x", value)
+                            }
+                            Label {
+                                text: "Y"
+                            }
+                            SpinBox {
+                                id: stY
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: -1
+                                to: 450
+                                value: -1
+                                stepSize: 10
+                                editable: true
+                                onValueModified: setv("cfg-status-y", value)
+                            }
+                            Button {
+                                text: "Auto"
+                                onClicked: {
+                                    stX.value = -1;
+                                    stY.value = -1;
+                                    setv("cfg-status-x", -1);
+                                    setv("cfg-status-y", -1);
+                                }
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            font.pointSize: 9
+                            opacity: 0.8
+                            text: "Shows bike indicators and faults. Auto follows the layout. X and Y override its position."
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 3 && hardwareSection.currentIndex === 4
+                    title: "Communication"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        GridLayout {
+                            columns: 2
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            columnSpacing: 12
+                            rowSpacing: 8
+                            Label {
+                                text: "Refresh (Hz)"
+                            }
+                            SpinBox {
+                                id: hz
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                from: 1
+                                to: 25
+                                value: 25
+                                onValueModified: setf("cfg-refresh", value)
+                            }
+                            Label {
+                                text: "Controller ID"
+                            }
+                            SpinBox {
+                                id: escId
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: 0
+                                to: 254
+                                value: 0
+                                onValueModified: setv("cfg-esc-id", value)
+                            }
+                            Label {
+                                text: "Channel"
+                            }
+                            SpinBox {
+                                id: chanBox
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: 1
+                                to: 13
+                                value: 1
+                                onValueModified: {
+                                    setv("cfg-chan", value);
+                                    send("(wifi-set-chan " + value + ")");
+                                }
+                            }
+                            CheckBox {
+                                id: esc2En
+                                Layout.columnSpan: 2
+                                text: "2nd ESC"
+                                onClicked: if (!loading)
+                                    setv("cfg-esc2-en", checked ? "true" : "false")
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            font.pointSize: 9
+                            opacity: 0.8
+                            text: "Change controller ID, wireless channel or refresh rate only to match your installation."
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 3 && hardwareSection.currentIndex === 4 && !simpleMode.checked
+                    title: "Stock-controller limits"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        CheckBox {
+                            id: stockLimits
+                            visible: !simpleMode.checked
+                            text: "Show stock-controller fallback limits"
+                        }
+                        Label {
+                            visible: stockLimits.checked && !simpleMode.checked
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            text: "These separate limits are only for controllers without a CU package. They do not change package Power Modes."
+                        }
+                        ColumnLayout {
+                            visible: stockLimits.checked && !simpleMode.checked
+                            Layout.fillWidth: true
+                            ComboBox {
+                                id: fallbackMode
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                model: ["ECO", "RIDE", "WILD", "ROAD"]
+                            }
+                            GridLayout {
+                                visible: fallbackMode.currentIndex === 0
+                                columns: 2
+                                Layout.fillWidth: true
+                                Label {
+                                    text: "Motor A"
+                                }
+                                SpinBox {
+                                    id: m1mot
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 80
+                                    from: 1
+                                    to: 400
+                                    value: 40
+                                    onValueModified: setv("cfg-m1-mot", value)
+                                }
+                                Label {
+                                    text: "Battery A"
+                                }
+                                SpinBox {
+                                    id: m1bat
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 80
+                                    from: 1
+                                    to: 400
+                                    value: 25
+                                    onValueModified: setv("cfg-m1-bat", value)
+                                }
+                                Label {
+                                    text: "Speed"
+                                }
+                                SpinBox {
+                                    id: m1spd
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 80
+                                    from: 1
+                                    to: 200
+                                    value: 25
+                                    onValueModified: setv("cfg-m1-spd", value)
+                                }
+                                Label {
+                                    text: "Brake A"
+                                }
+                                SpinBox {
+                                    id: m1brk
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 80
+                                    from: 1
+                                    to: 400
+                                    value: 30
+                                    onValueModified: setv("cfg-m1-brk", value)
+                                }
+                                Button {
+                                    text: "Apply"
+                                    onClicked: send("(send-mode 1)")
+                                }
+                            }
+                            GridLayout {
+                                visible: fallbackMode.currentIndex === 1
+                                columns: 2
+                                Layout.fillWidth: true
+                                Label {
+                                    text: "Motor A"
+                                }
+                                SpinBox {
+                                    id: m2mot
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 80
+                                    from: 1
+                                    to: 400
+                                    value: 80
+                                    onValueModified: setv("cfg-m2-mot", value)
+                                }
+                                Label {
+                                    text: "Battery A"
+                                }
+                                SpinBox {
+                                    id: m2bat
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 80
+                                    from: 1
+                                    to: 400
+                                    value: 50
+                                    onValueModified: setv("cfg-m2-bat", value)
+                                }
+                                Label {
+                                    text: "Speed"
+                                }
+                                SpinBox {
+                                    id: m2spd
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 80
+                                    from: 1
+                                    to: 200
+                                    value: 45
+                                    onValueModified: setv("cfg-m2-spd", value)
+                                }
+                                Label {
+                                    text: "Brake A"
+                                }
+                                SpinBox {
+                                    id: m2brk
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 80
+                                    from: 1
+                                    to: 400
+                                    value: 60
+                                    onValueModified: setv("cfg-m2-brk", value)
+                                }
+                                Button {
+                                    text: "Apply"
+                                    onClicked: send("(send-mode 2)")
+                                }
+                            }
+                            GridLayout {
+                                visible: fallbackMode.currentIndex === 2
+                                columns: 2
+                                Layout.fillWidth: true
+                                Label {
+                                    text: "Motor A"
+                                }
+                                SpinBox {
+                                    id: m3mot
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 80
+                                    from: 1
+                                    to: 400
+                                    value: 150
+                                    onValueModified: setv("cfg-m3-mot", value)
+                                }
+                                Label {
+                                    text: "Battery A"
+                                }
+                                SpinBox {
+                                    id: m3bat
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 80
+                                    from: 1
+                                    to: 400
+                                    value: 90
+                                    onValueModified: setv("cfg-m3-bat", value)
+                                }
+                                Label {
+                                    text: "Speed"
+                                }
+                                SpinBox {
+                                    id: m3spd
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 80
+                                    from: 1
+                                    to: 200
+                                    value: 99
+                                    onValueModified: setv("cfg-m3-spd", value)
+                                }
+                                Label {
+                                    text: "Brake A"
+                                }
+                                SpinBox {
+                                    id: m3brk
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 80
+                                    from: 1
+                                    to: 400
+                                    value: 90
+                                    onValueModified: setv("cfg-m3-brk", value)
+                                }
+                                Button {
+                                    text: "Apply"
+                                    onClicked: send("(send-mode 3)")
+                                }
+                            }
+                            GridLayout {
+                                visible: fallbackMode.currentIndex === 3
+                                columns: 2
+                                Layout.fillWidth: true
+                                Label {
+                                    text: "Motor A"
+                                }
+                                SpinBox {
+                                    id: dmot
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 80
+                                    from: 1
+                                    to: 400
+                                    value: 30
+                                    onValueModified: setv("cfg-d-mot", value)
+                                }
+                                Label {
+                                    text: "Battery A"
+                                }
+                                SpinBox {
+                                    id: dbat
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 80
+                                    from: 1
+                                    to: 400
+                                    value: 12
+                                    onValueModified: setv("cfg-d-bat", value)
+                                }
+                                Label {
+                                    text: "Speed"
+                                }
+                                SpinBox {
+                                    id: dspd
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 80
+                                    from: 1
+                                    to: 200
+                                    value: 25
+                                    onValueModified: setv("cfg-d-spd", value)
+                                }
+                                Label {
+                                    text: "Brake A"
+                                }
+                                SpinBox {
+                                    id: dbrk
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 80
+                                    from: 1
+                                    to: 400
+                                    value: 30
+                                    onValueModified: setv("cfg-d-brk", value)
+                                }
+                                Button {
+                                    text: "Apply"
+                                    enabled: dEn.checked
+                                    onClicked: send("(send-mode 4)")
+                                }
+                            }
+                        }
+                        CheckBox {
+                            id: dEn
+                            text: "Road mode on both buttons"
+                            visible: stockLimits.checked && !simpleMode.checked
+                            onClicked: if (!loading)
+                                setv("cfg-d-en", checked ? "true" : "false")
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            font.pointSize: 9
+                            visible: stockLimits.checked && !simpleMode.checked && dEn.checked
+                            text: "Hold both buttons for a second or two and let go: the chip " + "shows D and the ROAD limits apply. The same gesture takes it " + "back out, and nothing else will \u2014 up, down, cycle and " + "reverse all do nothing while it is on. Holding past five " + "seconds is still the speed limiter, not this."
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 3 && hardwareSection.currentIndex === 4
+                    title: "Kids mode"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            font.pointSize: 9
+                            opacity: 0.8
+                            text: "Kids mode holds the controller in mode 1 with a speed and power limit. Holding the top and bottom buttons together for five seconds turns it on. Turn it off here if the screen has no buttons."
+                        }
+                        Button {
+                            text: "Turn Kids mode off"
+                            enabled: cfgFresh
+                            onClicked: {
+                                kidNote.text = "Waiting for the screen..."
+                                send("(progn (kid-set false) (print (if kid-on \"KIDS:on\" \"KIDS:off\")))")
+                            }
+                        }
+                        Label {
+                            id: kidNote
+                            visible: text !== ""
+                            font.pointSize: 9
+                            color: okText
+                        }
+                    }
+                }
+
+                GroupBox {
+                    Layout.fillWidth: true
+                    visible: pageSel.currentIndex === 3 && hardwareSection.currentIndex === 4 && !simpleMode.checked
+                    title: "Link speed limiter"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        GridLayout {
+                            columns: 2
+                            columnSpacing: 12
+                            rowSpacing: 8
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Speed (mph)"
+                            }
+                            SpinBox {
+                                id: kidMph
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: 5
+                                to: 60
+                                value: 26
+                                onValueModified: send("(def cfg-kid-mph " + value + ".0)")
+                            }
+                            Label {
+                                text: "Power (W)"
+                            }
+                            SpinBox {
+                                id: kidW
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                from: 200
+                                to: 20000
+                                stepSize: 100
+                                value: 2000
+                                onValueModified: send("(def cfg-kid-w " + value + ".0)")
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
+                            font.pointSize: 9
+                            text: "Hold both signal buttons together for five seconds to " + "apply the limit. To lift it, press the centre button five " + "times within four seconds and hold the last press for " + "five seconds. Nothing is shown on screen either way, and " + "the limit is stored on the link so it survives a power " + "cycle and applies with no display connected. It only ever " + "lowers a limit, never raises one."
+                        }
+                    }
+                }
+                Item {
+                    Layout.preferredHeight: 16
+                }
+            }
+        }
+    }
+}
