@@ -176,13 +176,11 @@ Prevents unexpected speed jumps after stopping in low speeds:
 
 ### Thirds Battery Display
 
-Professional dive planning tool for managing battery capacity:
+Thirds mode measures battery use relative to the estimated charge **when you activate it**, not relative to a full battery. With propulsion stopped, hold the trigger for about 10 seconds until you hear a warble. Repeat the hold while stopped to reset the baseline to the current estimate. To activate automatically at startup, enable **Thirds warning on from power-up** in **Battery Settings**. It is off by default.
 
-- Hold trigger for 10 seconds to activate (audible warble confirms)
-- Display shows three bars representing thirds of remaining capacity
-- Audible warning when you've used one-third of capacity
-- Perfect for implementing rule-of-thirds dive planning
-- Can be reset at any point during the dive to recalculate from current battery level
+Like the gas-management rule of thirds, the first warning is based on having **used about one third of the starting supply**, not on having only one third left. The same fraction applies whether the battery starts full or partly charged. Three bars mean you have not reached that first threshold; they do not mean the battery is full.
+
+The number shown after the bars uses the absolute charge estimate instead. `10` is the lowest display band and means an estimated **20% or less**, not exactly 10%. Three bars followed by `10` at power-up are therefore possible. Neither reading tells you whether your starting reserve is adequate for the dive, and the display is not a substitute for dive planning.
 
 ### Battery Capacity Beeps
 
