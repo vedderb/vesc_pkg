@@ -1,0 +1,6 @@
+README-gen.md
+ui.qml
+version.lisp
+compat6/power_modes.bin
+lib/wheelie_control/adc_config/adc_config.bin
+motor_wizard/motor_wizard.bin
