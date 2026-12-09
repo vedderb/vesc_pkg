@@ -382,6 +382,10 @@ static void terminal(char *line) {
 		if (swdp_scan_twice() <= 0) {
 			term_printf("SW-DP scan failed!\n");
 		} else {
+			// Scanning frees the targets, so an attached one is attached again to stay connected.
+			if (t) {
+				ST->bm.cur_target = target_attach_n(1, &ST->tc);
+			}
 			term_printf("Available Targets:\nNo. Att Driver\n");
 			if (!target_foreach(display_target, NULL)) {
 				term_printf("No usable targets found.\n");
