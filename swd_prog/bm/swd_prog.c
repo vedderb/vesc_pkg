@@ -61,9 +61,11 @@ void *bm_arg(void) {
 	return ARG;
 }
 
+#ifndef __XTENSA__
 uint32_t bm_base(void) {
 	return PROG_ADDR;
 }
+#endif
 
 static uint32_t get_u32(const uint8_t *d) {
 	return (uint32_t)d[0] << 24 | (uint32_t)d[1] << 16 | (uint32_t)d[2] << 8 | d[3];
@@ -74,7 +76,7 @@ void platform_delay(uint32_t ms) {
 }
 
 uint32_t platform_time_ms(void) {
-	return VESC_IF->system_time() * 1000.0;
+	return (uint32_t)(VESC_IF->system_time() * 1000.0f);
 }
 
 void platform_srst_set_val(bool assert) {
@@ -215,6 +217,27 @@ static int swdp_scan_twice(void) {
 	return devs;
 }
 
+#ifdef ESP_PLATFORM
+static void set_enabled(bool enabled) {
+	bm_state *bm = &ST->bm;
+
+	if (enabled == bm->enabled) {
+		return;
+	}
+
+	bm->enabled = enabled;
+	VESC_IF->gpio_configure(bm->pins.dio_pin, 0, enabled ? 1 : 0);
+	VESC_IF->gpio_configure(bm->pins.clk_pin, enabled ? 1 : 0, 0);
+	bm->olddir = 0;
+}
+
+// The pins are GPIO numbers, as the Express has no VESC_PIN names.
+static bool set_pins(int dio, int clk) {
+	set_enabled(false);
+	ST->bm.pins = (bm_pins){0, dio, 0, clk, ST->bm.pins.delay};
+	return true;
+}
+#else
 static void pin_mode(GPIO_TypeDef *port, int pin, uint32_t mode) {
 	port->MODER = (port->MODER & ~(3u << (pin * 2))) | (mode << (pin * 2));
 }
@@ -266,6 +289,7 @@ static bool set_pins(VESC_PIN dio, VESC_PIN clk) {
 	ST->bm.pins = (bm_pins){dio_port, dio_pin, clk_port, clk_pin, ST->bm.pins.delay};
 	return true;
 }
+#endif
 
 static void leave_nrf_debug_mode(void) {
 	set_enabled(true);
@@ -372,6 +396,9 @@ static void terminal(char *line) {
 			term_printf(ST->bm.cur_target ? "OK!\n" : "Could not attach target.\n");
 		}
 	} else if (strcmp(cmd, "bm_map_nrf5_pins") == 0) {
+#ifdef ESP_PLATFORM
+		term_printf("This hardware has no NRF5 SWD pins\n");
+#else
 		if (argc != 2 || (argv[1][0] != '0' && argv[1][0] != '1')) {
 			term_printf("The argument should be 1 or 0.\n");
 		} else if (argv[1][0] == '1') {
@@ -381,6 +408,7 @@ static void terminal(char *line) {
 			set_pins(VESC_PIN_SWDIO, VESC_PIN_SWCLK);
 			term_printf("Setting default SWD Pins\n");
 		}
+#endif
 	} else if (!t) {
 		term_printf("No target attached\n");
 	} else if (strcmp(cmd, "bm_flash_erase") == 0) {
@@ -547,7 +575,11 @@ INIT_FUN(lib_info *info) {
 		return false;
 	}
 
+#ifdef ESP_PLATFORM
+	s->bm.pins = (bm_pins){0, -1, 0, -1, 0};
+#else
 	s->bm.pins = (bm_pins){GPIOA, 13, GPIOA, 14, 0};
+#endif
 	s->out[0] = SWD_PRINT;
 	s->out_len = 1;
 	s->tc.destroy_callback = target_destroy_callback;

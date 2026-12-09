@@ -45,6 +45,7 @@
         <file>dash_vdisp/dash_vdisp.vescpkg</file>
         <file>slcan_adapter/slcan_adapter.vescpkg</file>
         <file>swd_prog/swd_prog.vescpkg</file>
+        <file>swd_prog/swd_prog_express.vescpkg</file>
    </qresource>
 </RCC>
 

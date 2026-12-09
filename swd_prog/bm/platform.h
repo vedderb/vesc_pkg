@@ -24,14 +24,20 @@
 // the GOT, which holds link-time addresses as the lib runs in place.
 #pragma GCC visibility push(hidden)
 
+#ifdef ESP_PLATFORM
+#include "express/vesc_c_if.h"
+typedef int bm_port;
+#else
 #include "vesc_c_if.h"
 #include "stm32f4xx.h"
+typedef GPIO_TypeDef *bm_port;
+#endif
 #include "timing.h"
 
 typedef struct {
-	GPIO_TypeDef *dio_port;
+	bm_port dio_port;
 	int dio_pin;
-	GPIO_TypeDef *clk_port;
+	bm_port clk_port;
 	int clk_pin;
 	int delay;
 } bm_pins;
@@ -49,9 +55,14 @@ typedef struct {
 void *bm_arg(void);
 #define BM_STATE		((bm_state*)bm_arg())
 
-// Pointers in static tables hold link-time addresses, which start at 0.
+// Pointers in static tables hold link-time addresses, which start at 0,
+// except on Xtensa, where the firmware relocates the lib when loading it.
+#ifdef __XTENSA__
+#define BM_RELOC(p)		(p)
+#else
 uint32_t bm_base(void);
 #define BM_RELOC(p)		((__typeof__(p))((uint32_t)(p) + bm_base()))
+#endif
 #define target_list		(BM_STATE->target_list)
 #define cortexm_wait_timeout	2000
 
@@ -76,21 +87,28 @@ static inline void *bm_calloc(size_t size) {
 #define SWCLK_PORT		_p.clk_port
 #define SWCLK_PIN		_p.clk_pin
 
-// Repeated writes stretch the clock like the firmware version did.
-#define gpio_set(port, pin)				port->BSRRL = 1u << (pin);port->BSRRL = 1u << (pin);port->BSRRL = 1u << (pin);swd_delay(_p.delay)
-#define gpio_clear(port, pin)			port->BSRRH = 1u << (pin);port->BSRRH = 1u << (pin);port->BSRRH = 1u << (pin);swd_delay(_p.delay)
-
 // Slows down the clock, as long wires need more time for the edges to settle.
 static inline __attribute__((always_inline)) void swd_delay(int n) {
 	for (int i = 0;i < n;i++) {
 		__asm__ volatile ("nop");
 	}
 }
-#define gpio_set_val(port, pin, val)	if (val) {gpio_set(port, pin);} else {gpio_clear(port, pin);}
-#define gpio_get(port, pin)				((port->IDR >> (pin)) & 1)
 
+#ifdef ESP_PLATFORM
+#define gpio_set(port, pin)				VESC_IF->gpio_write(pin, 1);swd_delay(_p.delay)
+#define gpio_clear(port, pin)			VESC_IF->gpio_write(pin, 0);swd_delay(_p.delay)
+#define gpio_get(port, pin)				VESC_IF->gpio_read(pin)
+#define SWDIO_MODE_FLOAT()				VESC_IF->gpio_configure(SWDIO_PIN, 0, 1)
+#define SWDIO_MODE_DRIVE()				VESC_IF->gpio_configure(SWDIO_PIN, 1, 0)
+#else
+// Repeated writes stretch the clock like the firmware version did.
+#define gpio_set(port, pin)				port->BSRRL = 1u << (pin);port->BSRRL = 1u << (pin);port->BSRRL = 1u << (pin);swd_delay(_p.delay)
+#define gpio_clear(port, pin)			port->BSRRH = 1u << (pin);port->BSRRH = 1u << (pin);port->BSRRH = 1u << (pin);swd_delay(_p.delay)
+#define gpio_get(port, pin)				((port->IDR >> (pin)) & 1)
 #define SWDIO_MODE_FLOAT()				SWDIO_PORT->MODER &= ~(3u << (SWDIO_PIN * 2))
 #define SWDIO_MODE_DRIVE()				SWDIO_PORT->MODER |= 1u << (SWDIO_PIN * 2)
+#endif
+#define gpio_set_val(port, pin, val)	if (val) {gpio_set(port, pin);} else {gpio_clear(port, pin);}
 
 // Avoid collisions with CMSIS definitions
 #undef SRAM_BASE

@@ -20,8 +20,11 @@ Item {
     property var pending: null
     property color textColor: Utility.getAppHexColor("lightText")
 
+    // The Express lib takes GPIO numbers, as it has no VESC_PIN names.
+    readonly property bool express: VescIf.getLastFwRxParams().hwTypeStr() !== "VESC"
+
     // Same order as VESC_PIN in vesc_c_if.h, as the index is sent.
-    readonly property var pinNames: ["COMM_RX", "COMM_TX", "SWDIO", "SWCLK", "HALL1", "HALL2", "HALL3",
+    readonly property var pinNames: express ? Array.from({length: 55}, (v, i) => "GPIO " + i) : ["COMM_RX", "COMM_TX", "SWDIO", "SWCLK", "HALL1", "HALL2", "HALL3",
         "ADC1", "ADC2", "HALL4", "HALL5", "HALL6", "PPM", "HW_1", "HW_2", "NRF_SWDIO", "NRF_SWCLK"]
     readonly property int pinNrfSwdio: 15
 
@@ -469,6 +472,7 @@ Item {
                     Button {
                         Layout.fillWidth: true
                         text: "Built-in nRF"
+                        visible: !express
                         onClicked: {
                             dioBox.currentIndex = pinNrfSwdio
                             clkBox.currentIndex = pinNrfSwdio + 1

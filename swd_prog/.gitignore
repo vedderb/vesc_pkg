@@ -1,2 +1,4 @@
-bm/swd_prog.bin
-bm/swd_prog.lisp
+bm/swd_prog*.bin
+bm/swd_prog*.lisp
+*.map
+*.d

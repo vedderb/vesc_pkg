@@ -8,6 +8,8 @@ Turns your VESC-based ESC into an SWD programmer. With it you can flash firmware
 
 It is based on the Black Magic Probe, which used to be built into the VESC firmware.
 
+It also runs on the VESC Express and other ESP32-based VESC devices, as the separate package **SWD Programmer Express**.
+
 ## Wiring
 
 Connect the target to the ESC that runs this package:
@@ -26,9 +28,11 @@ Other pins of the ESC can be used instead of SWDIO and SWCLK, for example COMM_R
 
 The built-in Bluetooth module needs no wiring. Its SWD pins are connected inside the ESC.
 
+On the VESC Express, use any two free GPIOs for SWDIO and SWCLK, and choose their numbers in the lists.
+
 ## Usage
 
-1. Install this package on the ESC you program from. It replaces any other Lisp script or package on that ESC until you install the other one again.
+1. Install this package on the ESC you program from, or SWD Programmer Express on an Express. It replaces any other Lisp script or package on that ESC until you install the other one again.
 2. Open the package UI.
 3. Leave **Speed** at Normal, unless the wires are long or uploads fail. Slower speeds give the signals more time, at the cost of a slower upload.
 4. Click **Connect**, or **Built-in nRF** to program the built-in Bluetooth module. The connected chip is shown below the buttons.
@@ -49,7 +53,7 @@ While connected, the SWD pins of the ESC are used for programming, so that ESC c
 
 ## Requirements
 
-* A VESC-based ESC.
+* A VESC-based ESC, or a VESC Express with firmware 7.00 or later.
 * For **Built-in nRF**: VESC firmware 8.00 or later, and hardware with the module connected over SWD.
 * VESC Tool from July 2024 or later, and a newer one for .hex files.
 
