@@ -5,7 +5,7 @@ Item {
     property string pkgDescriptionMd: "README.md"
     property string pkgLisp: "swd_prog_express.lisp"
     property string pkgQml: "ui.qml"
-    property bool pkgQmlIsFullscreen: true
+    property bool pkgQmlIsFullscreen: false
     property string pkgOutput: "swd_prog_express.vescpkg"
 
     // The native libs are built for the ESP32 chips of the VESC Express.

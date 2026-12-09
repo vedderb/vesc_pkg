@@ -11,6 +11,8 @@ Item {
     id: root
     anchors.fill: parent
 
+    property string tabTitle: "SWD Prog"
+
     property Commands mCommands: VescIf.commands()
     property bool landscape: width > height
     property bool busy: false
