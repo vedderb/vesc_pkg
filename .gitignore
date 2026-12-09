@@ -1,5 +1,7 @@
 *.list
 *.vescpkg
+/dash35s/README_Disp-gen.md
+/dash35s/version.lisp
 !UnleashedCreativityLights/UCLights.vescpkg
 confxml.c
 confxml.h

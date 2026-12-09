@@ -1,0 +1,345 @@
+@const-start
+
+(def map-zoom (clamp config-map-zoom 14 18))
+(def map-frame nil)
+(def map-cache nil)
+(def map-margin 28)
+(def map-cache-origin nil)
+(def map-last-offset nil)
+(def map-heading-smooth nil)
+(def map-hud-disc nil)
+(def map-hud-tint nil)
+(def map-hud-palette nil)
+(def map-speed-hud nil)
+(def map-pack-hud nil)
+(def map-opened nil)
+(def map-status nil)
+(def map-request nil)
+(def map-palette-used nil)
+(def map-present nil)
+(def map-last-hud nil)
+(def map-retry-at nil)
+(def map-course-origin nil)
+(def map-course-time nil)
+(def map-course-heading nil)
+(def map-gyro-time nil)
+(def map-last-heading nil)
+(def map-has-fix nil)
+(def map-trail nil)
+(def map-trail-at nil)
+(def map-trail-painted nil)
+
+(defun map-trail-update (fix fresh) {
+    (if (not (recent map-trail-at 0.8)) {
+        (setq map-trail-at (systime))
+        (if (and (< (gnss-hdop) 3.0) (> (gnss-hdop) 0.0)
+            (not-eq fix (first map-trail)))
+            (setq map-trail (take (cons fix map-trail) 64)))
+    })
+    (if (and map-cache-origin (or fresh (not-eq map-trail-painted (first map-trail)))) {
+        (var previous nil)
+        (var n (if fresh (length map-trail) (clamp (length map-trail) 0 2)))
+        (looprange i 0 n {
+            (var point (ix map-trail i))
+            (var delta (if point (map-pan-offset point map-cache-origin)))
+            (if (and delta previous (< (abs (first delta)) 400) (< (abs (second delta)) 250)
+                (< (abs (first previous)) 400) (< (abs (second previous)) 250)
+                (< (abs (- (first delta) (first previous))) 150)
+                (< (abs (- (second delta) (second previous))) 150))
+                (img-line map-cache (+ 240 map-margin (first previous)) (+ 135 map-margin (second previous))
+                    (+ 240 map-margin (first delta)) (+ 135 map-margin (second delta)) color-regen '(thickness 3)))
+            (setq previous delta)
+        })
+        (setq map-trail-painted (first map-trail))
+        t
+    })
+})
+
+(defun map-change-zoom (step)
+    (setq map-zoom (clamp (+ map-zoom step) 14 18)))
+
+(defun map-leave () {
+    (if map-opened (trap (nav-close)))
+    (setq map-trail nil)
+    (setq map-trail-painted nil)
+    (setq map-trail-at nil)
+    (setq map-opened nil)
+    (setq map-request nil)
+    (setq map-cache-origin nil)
+    (setq map-last-offset nil)
+    (setq map-heading-smooth nil)
+    (setq map-palette-used nil)
+    (setq map-present nil)
+    (setq map-status nil)
+    (setq map-last-hud nil)
+    (setq map-retry-at nil)
+    (setq map-course-origin nil)
+    (setq map-course-time nil)
+    (setq map-course-heading nil)
+    (setq map-gyro-time nil)
+    (setq map-has-fix nil)
+})
+
+(defun map-pan-offset (position origin) {
+    (var pixels-per-degree (/ (* 256.0 (shl 1 (ix origin 2))) 360.0))
+    (var lon (- (second position) (second origin)))
+    (if (> lon 180.0) (setq lon (- lon 360.0)))
+    (if (< lon -180.0) (setq lon (+ lon 360.0)))
+    (var north (- (first position) (first origin)))
+    (var scale-y (/ pixels-per-degree (cos (* (first origin) 0.017453293))))
+    (list (round (* lon pixels-per-degree)) (round (* (- north) scale-y)))
+})
+
+(defun map-smooth-heading (heading) {
+    (if (and heading map-heading-smooth) {
+        (var delta (- heading map-heading-smooth))
+        (if (> delta 180.0) (setq delta (- delta 360.0)))
+        (if (< delta -180.0) (setq delta (+ delta 360.0)))
+        (var mixed (+ map-heading-smooth (* 0.32 delta)))
+        (setq map-heading-smooth (cond
+            ((> mixed 180.0) (- mixed 360.0))
+            ((< mixed -180.0) (+ mixed 360.0))
+            (t mixed)))
+    } (setq map-heading-smooth heading))
+    (if map-heading-smooth (* 2 (round (/ map-heading-smooth 2.0))))
+})
+
+(defun map-fix () {
+    (var position (gnss-position 4.0))
+    (if (and position (<= (abs (first position)) 85.0)) position)
+})
+
+(defun map-heading (fix) {
+    (var lat (first fix))
+    (var lon (second fix))
+    (var hdop (gnss-hdop))
+    (if (and (> hdop 0.0) (<= hdop 3.0) (> (gnss-speed) 1.5)) {
+        (if (not map-course-origin) (setq map-course-origin fix))
+        (var north (* 111320.0 (- lat (first map-course-origin))))
+        (var east (* 111320.0 (cos (* lat 0.017453293)) (- lon (second map-course-origin))))
+        (var distance (sqrt (+ (* north north) (* east east))))
+        (if (> distance 8.0) {
+            (setq map-course-origin fix)
+            (if (< distance 180.0) {
+                (setq map-course-heading (* (atan2 east north) 57.29578))
+                (setq map-course-time (systime))
+                (setq map-gyro-time map-course-time)
+            } (setq map-course-time nil))
+        })
+    } {
+        (setq map-course-origin nil)
+        (setq map-course-time nil)
+    })
+
+    (if (and map-course-time (< (secs-since map-course-time) 5.0)) {
+        (var acc (trap (get-imu-acc)))
+        (var axes (second acc))
+        (var norm (if (eq (first acc) 'exit-ok)
+            (apply + (map (fn (a) (* a a)) axes)) 0.0))
+        (var rate (trap (get-imu-gyro-derot)))
+        (var yaw (if (eq (first rate) 'exit-ok) (ix (second rate) 2) nil))
+        (var dt (secs-since map-gyro-time))
+        (setq map-gyro-time (systime))
+        (cond
+            ((and (> norm 0.5) (< norm 2.0) (number? yaw) (< (abs yaw) 120.0)) {
+                (setq map-course-heading (- map-course-heading (* yaw (clamp dt 0.0 0.25))))
+                map-course-heading
+            })
+            ((< (secs-since map-course-time) 1.5) map-course-heading))
+    })
+})
+
+(defun map-draw-hud () {
+    (img-blit map-frame map-hud-disc 12 179 0 (list 'palette map-hud-tint) '(alpha 112))
+    (img-blit map-frame map-hud-disc 386 179 0 (list 'palette map-hud-tint) '(alpha 112))
+    (img-blit map-frame map-speed-hud 12 179 0 (list 'palette map-hud-palette))
+    (img-blit map-frame map-pack-hud 386 179 0 (list 'palette map-hud-palette))
+    (var cruise (ix map-last-hud 2))
+    (if cruise {
+        (var label (str-from-n cruise "Cruise %.0f"))
+        (var x (/ (- 480 (first (ttf-text-dims font-16 label))) 2))
+        (ttf-text map-frame (+ x 1) 246 colors-shadow-aa font-16 label)
+        (ttf-text map-frame x 245 colors-green-icon font-16 label)
+    })
+})
+
+(defun map-draw-status (message force) {
+    (if (or force (not-eq message map-status)) {
+        (setq map-status message)
+        (img-clear map-frame color-bg)
+        (ttf-txt-center message font-16 map-frame colors-muted-aa 49)
+        (map-draw-hud)
+        (dashboard-compose map-frame 0 49)
+    })
+})
+
+(defun map-draw-position (heading) {
+    (img-circle map-frame 240 135 18 color-bg '(filled))
+    (img-circle map-frame 240 135 17 color-border)
+    (if heading {
+        (var angle (* heading 0.017453293))
+        (var east (sin angle))
+        (var north (cos angle))
+        (img-triangle map-frame
+            (+ 240 (* 13 east)) (- 135 (* 13 north))
+            (+ 240 (* -7 east) (* 7 north)) (+ 135 (* 7 north) (* 7 east))
+            (+ 240 (* -7 east) (* -7 north)) (+ 135 (* 7 north) (* -7 east))
+            color-accent '(filled))
+        (img-circle map-frame 240 135 2 color-text '(filled))
+    } {
+        (img-circle map-frame 240 135 6 color-accent '(filled))
+        (img-circle map-frame 240 135 2 color-text '(filled))
+    })
+    (setq map-last-heading heading)
+})
+
+(defun map-draw-viewport (offset heading) {
+    (img-blit map-frame map-cache (- 0 map-margin (first offset))
+        (- 0 map-margin (second offset)) -1)
+    (map-draw-position heading)
+    (img-rectangle map-frame 14 12 70 24 color-bg '(rounded 6) '(filled))
+    (ttf-text map-frame 24 30 colors-text-aa font-16 (str-from-n map-zoom "Zoom %d"))
+    (img-circle map-frame 451 24 15 color-bg '(filled))
+    (img-circle map-frame 451 24 14 color-border)
+    (ttf-text map-frame 446 30 colors-text-aa font-16 "N")
+    (map-draw-hud)
+    (dashboard-compose map-frame 0 49)
+    (setq map-last-offset offset)
+})
+
+(defun map-update-hud (force) {
+    (var speed (if (speed-live) (round (abs (u-speed (speed-kmh))))))
+    (var charge (if (soc-live) (battery-soc-percent) -1))
+    (var cruise (and (icon-on 5) (cruise-live) (round (u-speed cruise-control-speed))))
+    (var state (list speed charge cruise))
+    (if (or force (not-eq map-last-hud state)) {
+        (setq map-last-hud state)
+        (setq map-hud-tint (list 0 color-bg))
+        (setq map-hud-palette (list 0 (ix colors-text-aa 1) (ix colors-text-aa 2)
+            color-text (color-mix color-bg color-text 0.38) color-accent
+            (ix (battery-soc-palette charge) 3) (ix colors-muted-aa 3)
+            0 0 0 0 0 0 0 0))
+        (img-clear map-speed-hud 0)
+        (img-clear map-pack-hud 0)
+        (img-arc map-speed-hud 41 41 38 138 402 4 '(thickness 2) '(rounded))
+        (img-arc map-speed-hud 41 41 38 210 330 5 '(thickness 3) '(rounded))
+        (img-arc map-pack-hud 41 41 38 138 402 4 '(thickness 2) '(rounded))
+        (if (> charge 0)
+            (img-arc map-pack-hud 41 41 38 138 (+ 138 (* charge 2.64)) 6 '(thickness 3) '(rounded)))
+        (ttf-txt-center (if speed (page-number speed "%.0f") "--") font-32 map-speed-hud '(0 1 2 3) 45)
+        (ttf-txt-center (u-speed-str) font-16 map-speed-hud '(0 1 2 7) 64)
+        (ttf-txt-center (if (>= charge 0) (str-from-n charge "%d") "--") font-32 map-pack-hud '(0 1 2 3) 45)
+        (ttf-txt-center "%" font-16 map-pack-hud '(0 1 2 7) 64)
+        true
+    } nil)
+})
+
+(defun map-poll-render (has-fix force) {
+    (var result (trap (nav-render-ready map-cache)))
+    (var code (if (eq (first result) 'exit-ok) (second result) -1))
+    (if (or (!= code 0) (> (secs-since (ix map-request 3)) 7.0)) {
+        (setix map-request 4 nil)
+        (if (= code 1) {
+            (setq map-cache-origin (if (and has-fix (eq (ix map-request 5) t)) map-request))
+            true
+        } {
+            (if (and has-fix (not map-present)) (map-draw-status "Map render failed" force))
+            nil
+        })
+    })
+})
+
+(defun map-open-directory (dir) {
+    (var prefix (if (= (str-len dir) 0) "/sdcard/" (str-merge "/sdcard/" dir "/")))
+    (var offset 0)
+    (var more true)
+    (var opened nil)
+    (loopwhile (and more (not opened)) {
+        (var entries (f-ls dir 16 offset))
+        (setq more (= (length entries) 16))
+        (setq offset (+ offset 16))
+        (loopforeach entry entries {
+            (var name (first entry))
+            (var len (str-len name))
+            (if (and (not opened) (not (second entry)) (> len 4) (!= (bufget-u8 name 0) 46)
+                (eq (str-to-lower (str-part name (- len 4))) ".nva"))
+                (setq opened (nav-open (str-merge prefix name))))
+        })
+    })
+    opened
+})
+
+(defun map-open ()
+    (or (and config-map-file (nav-open config-map-file))
+        (and config-map-dir (> (str-len config-map-dir) 0) (map-open-directory config-map-dir))
+        (map-open-directory "")))
+
+(defun page-map (force) {
+    (if (not map-frame) (setq map-frame (dashboard-page-buffer)))
+    (if (not map-cache)
+        (setq map-cache (img-buffer dm-pool 'rgb565 (+ 480 (* map-margin 2)) (+ 271 (* map-margin 2)))))
+    (if (not map-hud-disc) {
+        (setq map-hud-disc (img-buffer dm-pool 'indexed2 82 82))
+        (img-clear map-hud-disc 0)
+        (img-circle map-hud-disc 41 41 38 1 '(filled))
+        (setq map-speed-hud (img-buffer dm-pool 'indexed16 82 82))
+        (setq map-pack-hud (img-buffer dm-pool 'indexed16 82 82))
+    })
+    (var hud-changed (map-update-hud force))
+    (if (and (not map-opened) (or (not map-retry-at) (> (secs-since map-retry-at) 4.0))) {
+        (setq map-retry-at (systime))
+        (var opened (trap (map-open)))
+        (setq map-opened (and (eq (first opened) 'exit-ok) (second opened)))
+        (setq map-status (if (eq (first opened) 'exit-ok) "No .NVA map on card" "Map unavailable"))
+        (setq force true)
+    })
+
+    (if (not map-opened) (map-draw-status map-status (or force hud-changed)) {
+        (var fix (map-fix))
+        (var has-fix (if fix t nil))
+        (if (not-eq has-fix map-has-fix) {
+            (setq map-has-fix has-fix)
+            (if (and (not has-fix) map-trail) (setq map-trail (cons nil map-trail)))
+            (setq map-course-time nil)
+            (setq map-course-origin nil)
+            (setq map-cache-origin nil)
+            (setq map-heading-smooth nil)
+            (setq map-present nil)
+        })
+
+        (var fresh (if (and map-request (ix map-request 4)) (map-poll-render has-fix force)))
+        (if (not fix) {
+            (setq map-present nil)
+            (map-draw-status "Waiting for GPS" (or force hud-changed))
+        } {
+            (var heading (map-smooth-heading (map-heading fix)))
+            (var trail-change (map-trail-update fix fresh))
+            (var (dx dy) (if map-cache-origin (map-pan-offset fix map-cache-origin) '(0 0)))
+            (var far (or (> (abs dx) 17) (> (abs dy) 17)))
+            (var bounded (list (clamp dx (- map-margin) map-margin) (clamp dy (- map-margin) map-margin)))
+            (if (and map-cache-origin (or fresh trail-change force hud-changed (not map-present)
+                (not-eq bounded map-last-offset) (not-eq heading map-last-heading))) {
+                (map-draw-viewport bounded heading)
+                (setq map-status nil)
+                (setq map-present true)
+            })
+
+            (cond
+                ((and (not (ix map-request 4))
+                    (or (not map-request) (> (secs-since (ix map-request 3)) 0.35))
+                    (or (not map-cache-origin) far (!= map-zoom (ix map-cache-origin 2))
+                        (not-eq colors-map map-palette-used))) {
+                    (var result (trap (nav-render-async map-cache (first fix) (second fix) map-zoom colors-map)))
+                    (var accepted (and (eq (first result) 'exit-ok) (second result)))
+                    (if accepted (setq map-palette-used colors-map))
+                    (setq map-request (list (first fix) (second fix) map-zoom (systime) accepted has-fix))
+                    (if (not map-present)
+                        (map-draw-status (if accepted "Loading map" "Map render failed") force))
+                })
+                ((and (or force hud-changed) (not map-present))
+                    (map-draw-status (if map-status map-status "Loading map") true)))
+        })
+    })
+})
+
+@const-end

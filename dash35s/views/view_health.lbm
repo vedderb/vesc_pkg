@@ -1,0 +1,281 @@
+@const-start
+
+(defun health-number (v format)
+    (if (number? v) (page-number v format) "--"))
+
+(defun energy-draw (state) {
+    (page-heading "Battery and load" (ix state 0))
+    (page-metric 22 99 "Battery current" (ix state 1) "A" font-32 colors-text-aa)
+    (page-metric 252 99 "Power" (ix state 2) "kW" font-32
+        (if (ix state 3) (second energy-palettes) (first energy-palettes)))
+    (img-line page-buffer 22 119 458 119 color-track)
+    (var dual (ix state 5))
+    (page-data-row 147 (if dual "Battery A" "Battery") (ix state 4) colors-text-aa)
+    (if dual (page-data-row 173 "Battery B" dual colors-text-aa))
+    (page-data-row (if dual 199 182) "Current limits  /  draw, regen" (ix state 6) colors-text-aa)
+    (page-data-row (if dual 225 217) "Largest voltage drop" (ix state 7) colors-text-aa)
+    (page-data-row 251 "Peak motor current" (ix state 8) colors-text-aa)
+})
+
+(defun battery-summary (connected soc charging minutes)
+    (if connected
+        (str-merge (page-number (* 100 soc) "%.0f%%")
+            (if charging (str-from-n minutes "   Charging  %d min") ""))
+        "--"))
+
+(defun page-energy (force) {
+    (var limits (or (controller-current-limits)
+        (if (and can-pack-limits (recent (ix can-pack-limits 2) 3.0)) can-pack-limits)))
+    (page-show (list
+        (cond
+            ((and battery-a-connected battery-a-charging) "Charging")
+            ((not (esc-live)) "No power data")
+            ((< stats-kw 0) "Regen")
+            (t "Drive"))
+        (health-number stats-pack-current "%.1f")
+        (health-number (if (esc-live) stats-kw) "%.2f") (< stats-kw 0)
+        (battery-summary (soc-live) stats-battery-soc
+            (and battery-a-connected battery-a-charging) battery-a-chg-time)
+        (if battery-b-connected
+            (battery-summary true battery-b-soc battery-b-charging battery-b-chg-time))
+        (if limits (str-merge (page-number (first limits) "%.0f A")
+            (page-number (second limits) "   /   %.0f A")) "--")
+        (health-number (if (> stats-max-sag 0) stats-max-sag) "%.1f V")
+        (health-number (if (and (not standalone-active) (sid-live 23)) stats-amps-max) "%.0f A"))
+        energy-draw force)
+})
+
+(def diagnostics-detail nil)
+
+(defun diagnostics-hint (text)
+    (if (= (ix btn-actions-long 2) 0)
+        (ttf-text page-buffer 22 254 colors-accent-aa font-16 text)))
+
+(defun gnss-detail-draw (state) {
+    (page-heading "GNSS" (if (first state) "Position available" "No position"))
+    (page-metric 22 96 "GPS speed" (ix state 1) (u-speed-str) font-32 colors-text-aa)
+    (page-metric 255 96 "Altitude" (ix state 2) (if settings-units-metric "m" "ft") font-32 colors-text-aa)
+    (page-data-row 129 "Latitude / longitude" (ix state 3) colors-text-aa)
+    (page-data-row 155 "Last update" (ix state 4) colors-text-aa)
+    (page-data-row 181 "HDOP" (ix state 5) colors-text-aa)
+    (page-data-row 207 "UTC" (ix state 6) colors-text-aa)
+    (diagnostics-hint "Hold - for diagnostics")
+})
+
+(defun gnss-detail (force) {
+    (var fix (map-fix))
+    (var age (gnss-age))
+    (var hdop (gnss-hdop))
+    (var date (if fix (gnss-date-time)))
+    (var precise (and fix (> hdop 0.0) (<= hdop 3.0)))
+    (page-show (list (if fix t nil)
+        (health-number (if (and precise (>= (gnss-speed) 0.0)) (u-speed (* 3.6 (gnss-speed)))) "%.1f")
+        (health-number (if precise (* (gnss-height) (if settings-units-metric 1.0 3.28084))) "%.0f")
+        (if fix (str-merge (page-number (first fix) "%.5f") (page-number (second fix) "  /  %.5f")) "--")
+        (if (and (>= age 0.0) (< age 4.0)) (page-number age "%.1f s ago") "No recent data")
+        (health-number (if (and fix (> hdop 0)) hdop) "%.1f")
+        (if (and date (= (length date) 7) (>= (first date) 2020)
+            (>= (ix date 3) 0) (< (ix date 3) 24) (>= (ix date 4) 0) (< (ix date 4) 60))
+            (str-merge (str-from-n (ix date 3) "%02d:") (str-from-n (ix date 4) "%02d")) "--"))
+        gnss-detail-draw force)
+})
+
+(defun diagnostics-draw (state) {
+    (page-heading "Diagnostics" (str-merge "DASH35S   /   " splash-version))
+    (var labels '("Speed source" "CAN frames  /  invalid" "ESC fault  /  last seen"
+        "ESC logging" "Battery monitor" "GNSS age  /  HDOP" "Local storage  /  free"))
+    (looprange i 0 (length labels)
+        (page-data-row (+ 64 (* 27 i)) (ix labels i) (ix state i)
+            (if (and (= i 0) (not (speed-live))) colors-crit colors-text-aa)))
+    (if settings-gnss (diagnostics-hint "Hold - for GNSS details"))
+})
+
+(defun page-diagnostics (force)
+    (if (and settings-gnss diagnostics-detail (= (ix btn-actions-long 2) 0))
+        (gnss-detail force)
+        (diagnostics-summary force)))
+
+(defun diagnostics-summary (force)
+    (page-show (list
+        (cond
+            ((not (speed-live)) "Signal lost")
+            (gps-kmh "GPS")
+            (demo-active "CAN")
+            (standalone-active "CAN status")
+            (t "Dash ESC"))
+        (str-merge (str-from-n rx-cnt-can "%d") (str-from-n rx-invalid "   /   %d"))
+        (str-merge (if (trip-live) (str-from-n stats-fault-code "%d") "--") "   /   "
+            (if stats-last-fault (str-from-n stats-last-fault "%d") "--"))
+        (if (sid-live 25) (if log-active "Active" "Off") "--")
+        (if (and (> (bms-cell-count) 0) (< (get-bms-val 'bms-msg-age) 5.0))
+            (str-from-n (bms-cell-count) "%d cells") "No data")
+        (cond
+            ((not settings-gnss) "Off")
+            ((map-fix) (str-merge (page-number (gnss-age) "%.1f s") (page-number (gnss-hdop) "   /   %.1f")))
+            (t "No fix"))
+        (if rec-free (str-from-n rec-free "%d MiB") "Unavailable"))
+        diagnostics-draw force))
+
+(def history-confirm nil)
+
+(defun history-input (idx held) {
+    (var item (ix rec-history rec-selected))
+    (cond
+        (history-confirm {
+            (if (and held (= idx 1) (not rec-running) (not rec-command)
+                (recent (second history-confirm) 8.0) (eq item (first history-confirm)))
+                (setq rec-delete-request item))
+            (setq history-confirm nil)
+        })
+        ((not held) (history-step (input-button-step idx)))
+        ((= idx 2) (setq rec-command (if rec-running 'stop 'start)))
+        ((and (= idx 1) item (not rec-running) (not rec-command))
+            (setq history-confirm (list item (systime)))))
+})
+
+(defun history-delete-draw (state) {
+    (page-heading "Trip logs" "Delete trip")
+    (ttf-txt-center (str-from-n (to-i (first (first state))) "Delete trip #%d?")
+        font-24 page-buffer colors-text-aa 108)
+    (ttf-txt-center "The local file will be permanently removed."
+        font-16 page-buffer colors-muted-aa 144)
+    (ttf-txt-center "Hold + again to delete" font-24 page-buffer colors-crit 202)
+    (ttf-txt-center "Any other button cancels" font-16 page-buffer colors-muted-aa 240)
+})
+
+(defun history-step (step) {
+    (var count (length rec-history))
+    (if (> count 0) {
+        (var total (+ count (if rec-running 1 0)))
+        (var current (if (and rec-running (not rec-show-saved)) count rec-selected))
+        (var next (mod (+ current step total) total))
+        (setq rec-show-saved (< next count))
+        (if rec-show-saved (setq rec-selected next))
+    })
+})
+
+(defun history-hint (browse running)
+    (ttf-text page-buffer 22 254 colors-muted-aa font-16
+        (str-merge (if browse "+ / -  Browse      " "")
+            (if running "Hold -  Stop" "Hold -  Record      Hold +  Delete"))))
+
+(defun history-totals (b) {
+    (var km (ix b 2))
+    (var moving (ix b 5))
+    (var net (- (ix b 3) (ix b 4)))
+    (page-metric 268 159 "Average speed"
+        (if (> moving 0) (page-number (u-speed (/ (* km 3600.0) moving)) "%.1f") "--")
+        (u-speed-str) font-24 colors-text-aa)
+    (page-metric 268 218 "Net consumption"
+        (if (> km 0.1) (page-number (/ net (u-dist km)) "%.1f") "--")
+        (u-eff-str) font-24 colors-text-aa)
+})
+
+(defun history-route (points b) {
+    (var north nil)
+    (var south nil)
+    (var west nil)
+    (var east nil)
+    (var cursor points)
+    (loopwhile cursor {
+        (var p (car cursor))
+        (setq cursor (cdr cursor))
+        (if p {
+            (if (or (not north) (> (car p) north)) (setq north (car p)))
+            (if (or (not south) (< (car p) south)) (setq south (car p)))
+            (if (or (not west) (< (cdr p) west)) (setq west (cdr p)))
+            (if (or (not east) (> (cdr p) east)) (setq east (cdr p)))
+        })
+    })
+    (if (and north (or (!= north south) (!= east west))) {
+        (img-rectangle page-buffer 260 121 198 110 color-surface '(rounded 8) '(filled))
+        (var aspect (cos (* north 0.0000000017453293f64)))
+        (var w (* aspect (- (to-double east) west)))
+        (var h (- (to-double north) south))
+        (var scale (if (> w (* h 2.0)) (/ 174.0 w) (/ 87.0 h)))
+        (var left (- 359 (* w scale 0.5)))
+        (var top (- 176 (* h scale 0.5)))
+        (var prev-x nil)
+        (var prev-y nil)
+        (setq cursor points)
+        (loopwhile cursor {
+            (var p (car cursor))
+            (setq cursor (cdr cursor))
+            (if p {
+                (var x (to-i (+ left (* scale aspect (- (to-double (cdr p)) west)))))
+                (var y (to-i (+ top (* scale (- (to-double north) (car p))))))
+                (if prev-x
+                    (img-line page-buffer prev-x prev-y x y color-accent '(thickness 3))
+                    (img-circle page-buffer x y 4 color-regen '(filled)))
+                (setq prev-x x)
+                (setq prev-y y)
+            } (setq prev-x nil))
+        })
+        (if prev-x (img-circle page-buffer prev-x prev-y 4 color-text '(filled)))
+    } (history-totals b))
+})
+
+(defun history-row (y label value palette) {
+    (ttf-text page-buffer 22 y colors-muted-aa font-16 label)
+    (page-right page-buffer 238 y palette font-16 value)
+})
+
+(defun history-draw (state) {
+    (var item (first state))
+    (var b (ix item 2))
+    (page-heading "Trip logs" (cond
+        ((not b) "No local trips")
+        ((= (ix b 8) 0) "Recovered")
+        (t (str-merge (str-from-n (+ rec-selected 1) "%d / ")
+            (str-from-n (length rec-history) "%d")))))
+    (if b {
+        (page-metric 22 99 (str-from-n (to-i (first item)) "Trip #%d")
+            (page-number (u-dist (ix b 2)) "%.2f") (u-dist-str) font-32 colors-accent-aa)
+        (page-metric 252 99 "Top speed" (page-number (u-speed (ix b 6)) "%.1f")
+            (u-speed-str) font-32 colors-text-aa)
+        (history-row 140 "Duration" (statistics-moving-time (ix b 1)) colors-text-aa)
+        (history-row 168 "Moving" (statistics-moving-time (ix b 5)) colors-text-aa)
+        (history-row 196 "Used" (page-number (ix b 3) "%.2f Wh") colors-text-aa)
+        (history-row 224 "Regen" (page-number (ix b 4) "%.2f Wh")
+            (second energy-palettes))
+        (var preview (ix state 2))
+        (history-route (if (eq (car preview) (first item)) (cdr preview)) b)
+        (history-hint (or (ix state 3) (cdr rec-history)) (ix state 3))
+    } {
+        (ttf-txt-center (if (second state) "Recorder unavailable" "Local trip recorder")
+            font-24 page-buffer colors-text-aa 126)
+        (ttf-txt-center "Hold - to start recording" font-16 page-buffer colors-muted-aa 158)
+    })
+})
+
+(defun recording-draw (state) {
+    (page-heading "Local recorder" (first state))
+    (page-metric 22 100 "Distance" (ix state 1) (u-dist-str) font-32 colors-accent-aa)
+    (page-metric 255 100 "Duration" (ix state 2) "" font-24 colors-text-aa)
+    (page-data-row 136 "Energy used / recovered" (ix state 3) colors-text-aa)
+    (page-data-row 164 "Top speed" (ix state 4) colors-text-aa)
+    (page-data-row 192 "Route" (ix state 5) colors-text-aa)
+    (page-data-row 220 "Sampling" (ix state 6) colors-text-aa)
+    (history-hint rec-history true)
+})
+
+(defun page-history (force) {
+    (if (and history-confirm (or rec-running (not (recent (second history-confirm) 8.0))
+        (not-eq (first history-confirm) (ix rec-history rec-selected))))
+        (setq history-confirm nil))
+    (cond
+        (history-confirm (page-show history-confirm history-delete-draw force))
+        ((and rec-running (not (and rec-show-saved rec-history)))
+            (page-show (list (str-from-n (to-i rec-sequence) "Recording #%d")
+                (page-number (u-dist (- (second stats-moving) (first rec-origin))) "%.2f")
+                (statistics-moving-time (secs-since rec-started))
+                (str-merge (page-number (- stats-wh-local (second rec-origin)) "%.1f Wh")
+                    (page-number (- stats-regen-local (ix rec-origin 2)) "  /  %.1f Wh"))
+                (str-merge (page-number (u-speed rec-peak) "%.1f ") (u-speed-str))
+                (cond ((not settings-gnss) "GNSS off") ((map-fix) "GNSS active") (t "Waiting for GPS"))
+                (str-from-n rec-rate "%d Hz")) recording-draw force))
+        (t (page-show (list (ix rec-history rec-selected) rec-error rec-preview rec-running)
+            history-draw force)))
+})
+
+@const-end

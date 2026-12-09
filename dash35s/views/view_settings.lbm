@@ -1,0 +1,323 @@
+@const-start
+
+(def settings-section 0)
+(def settings-row 0)
+(def settings-return-page 0)
+(def settings-menu-last nil)
+(def settings-focus-at nil)
+(def settings-focus-from nil)
+(def settings-focus-position nil)
+(def settings-reset-state nil)
+(def settings-sections '("Display" "Layout" "ESC" "Tune" "System" "Logs" "Pages" "Alerts"))
+(def settings-display-keys '(ui-theme ui-accent bl-bright bl-dim units-metric temps-metric))
+(def settings-speed-sources '("ESC" "GPS preferred" "GNSS off"))
+(def settings-display-labels '("Theme" "Accent" "Brightness" "Dim brightness"
+    "Speed units" "Temperature units" "Speed source"))
+(def settings-alert-labels '("ESC temperature" "Motor temperature" "Battery temperature" "Low charge"))
+(def settings-alert-keys '(esc-hot motor-hot batt-hot))
+(def settings-layout-labels '("Upper left" "Upper right" "Lower left" "Lower right"))
+(def settings-slot-keys '(slot-0 slot-1 slot-2 slot-3))
+(def settings-esc-labels '("Detection mode" "Target CAN ID" "Telemetry" "Detected CAN ID"))
+(def settings-esc-modes '("Auto" "Dash ESC" "CAN status"))
+(def settings-extra-labels '("Energy" "Trip logs" "Diagnostics" "Map" "Ride layout"))
+(def settings-log-labels '("Auto start" "Sampling" "Trips to keep" "Saved trips" "Free storage"))
+(def settings-system-labels '("Trip page" "Statistics page" "BMS page"
+    "Swap + / -" "Startup logo" "Reset display settings"))
+
+(defun settings-open () {
+    (setq settings-return-page page-now)
+    (setq settings-section 0)
+    (setq settings-row 0)
+    (setq settings-reset-state nil)
+    (setq page-now page-num)
+})
+
+(defun settings-close () {
+    (setq settings-reset-state nil)
+    (setq page-now (if (< settings-return-page page-num) settings-return-page 0))
+})
+
+(defun settings-layout-values ()
+    (map (fn (i) (slot-label (ix settings-slots (settings-slot-at i)))) '(0 1 2 3)))
+
+(defun settings-menu-labels ()
+    (cond
+        ((= settings-section 0) settings-display-labels)
+        ((= settings-section 1) settings-layout-labels)
+        ((= settings-section 2) settings-esc-labels)
+        ((= settings-section 4) settings-system-labels)
+        ((= settings-section 5) settings-log-labels)
+        ((= settings-section 6) settings-extra-labels)
+        ((= settings-section 7) settings-alert-labels)
+        (t setting-label-page1)))
+
+(defun settings-esc-values () {
+    (var dash-online (controller-dash-online))
+    (var direct-online (and standalone-active (>= standalone-esc-id 0)
+        (< (can-msg-age standalone-esc-id 1) 2.0)))
+    (var detected (cond
+        (direct-online standalone-esc-id)
+        ((and dash-online (controller-current-limits)) controller-id)
+        (t -1)))
+    (list (ix settings-esc-modes settings-esc-mode)
+        (if (= settings-esc-id 0) "Auto" (str-from-n settings-esc-id "%d"))
+        (cond (dash-online "Dash ESC") (direct-online "CAN status") (t "Waiting"))
+        (if (>= detected 0) (str-from-n detected "%d") "-"))
+})
+
+(defun settings-system-values ()
+    (append
+        (map (fn (bit) (if (= (bitwise-and settings-page-mask bit) 0) "Off" "On")) '(2 4 8))
+        (list
+            (if settings-swap-plus-minus "On" "Off")
+            (if settings-splash "On" "Off")
+            (if (eq settings-reset-state 'done) "Defaults restored" "Open"))))
+
+(defun settings-alert-temp (temp)
+    (str-merge (page-number (u-temp temp) "%.0f ") (u-temp-str)))
+
+(defun settings-speed-mode ()
+    (cond
+        ((not settings-gnss) 2)
+        (settings-gps-speed 1)
+        (t 0)))
+
+(defun settings-menu-values ()
+    (cond
+        ((= settings-section 0)
+            (list (ix theme-names color-theme) (ix accent-names accent-index)
+                (str-from-n settings-bl-bright "%d%%") (str-from-n settings-bl-dim "%d%%")
+                (u-speed-str) (u-temp-str)
+                (ix settings-speed-sources (settings-speed-mode))))
+        ((= settings-section 1) (settings-layout-values))
+        ((= settings-section 2) (settings-esc-values))
+        ((= settings-section 4) (settings-system-values))
+        ((= settings-section 6)
+            (append
+                (map (fn (bit) (if (= (bitwise-and settings-extra-mask bit) 0) "Off" "On")) settings-extra-bits)
+                (list (cond
+                    ((not settings-gnss) "GNSS off")
+                    ((and config-map-enabled settings-map-page) "On")
+                    (t "Off"))
+                    (if settings-focus-ride "Focus" "Full"))))
+        ((= settings-section 5)
+            (list (cond ((not settings-log-auto) "Off") (demo-active "Paused") (t "On"))
+                (str-from-n settings-log-hz "%d Hz")
+                (str-from-n settings-log-keep "%d")
+                (str-from-n (length rec-history) "%d")
+                (if rec-free (str-from-n rec-free "%d MiB") "--")))
+        ((= settings-section 7)
+            (list (settings-alert-temp settings-esc-hot)
+                (settings-alert-temp settings-motor-hot)
+                (settings-alert-temp settings-batt-hot)
+                (if (> settings-batt-low 0) (str-from-n settings-batt-low "%d%%") "Off")))
+        (t (map (fn (i)
+            (str-from-n (read-setting (ix setting-list-page1 i)) (ix setting-fmt-page1 i)))
+            (range setting-num)))))
+
+(defun settings-change-alert (row step)
+    (if (= row 3)
+        (settings-set 'batt-low (clamp (+ settings-batt-low step) 0 100))
+        {
+            (var temp (cond
+                ((= row 0) settings-esc-hot)
+                ((= row 1) settings-motor-hot)
+                (t settings-batt-hot)))
+            (var target (+ (round (u-temp temp)) step))
+            (var celsius (if settings-temps-metric target (/ (- target 32.0) 1.8)))
+            (settings-set (ix settings-alert-keys row) (clamp celsius 0.0 200.0))
+        }))
+
+(defun settings-menu-change (step) {
+    (var row settings-row)
+    (cond
+        ((and (= settings-section 0) (= row 6)) {
+            (var mode (mod (+ (settings-speed-mode) step 3) 3))
+            (write-setting 'gnss-enabled (if (= mode 2) 0 1))
+            (settings-set 'gps-speed (if (= mode 1) 1 0))
+        })
+        ((and (= settings-section 6) (= row (length settings-extra-bits)) (not settings-gnss))
+            (notify '(0x174A87 "Display" "Change speed source first")))
+        ((= settings-section 0)
+            (settings-set (ix settings-display-keys row) (cond
+                ((= row 0) (mod (+ color-theme step (length theme-names)) (length theme-names)))
+                ((= row 1) (mod (+ accent-index step (length accent-names)) (length accent-names)))
+                ((= row 2) (clamp (+ settings-bl-bright (* step 5)) 1 100))
+                ((= row 3) (clamp (+ settings-bl-dim (* step 5)) 1 100))
+                ((= row 4) (if settings-units-metric 0 1))
+                ((= row 5) (if settings-temps-metric 0 1)))))
+        ((= settings-section 1) {
+            (var slot (settings-slot-at row))
+            (var count (length slot-catalog))
+            (settings-set (ix settings-slot-keys slot)
+                (mod (+ (ix settings-slots slot) step count) count))
+        })
+        ((= settings-section 2)
+            (cond
+                ((= row 0) (settings-set 'esc-mode (mod (+ settings-esc-mode step 3) 3)))
+                ((= row 1) (settings-set 'esc-id (clamp (+ settings-esc-id step) 0 253)))))
+        ((= settings-section 4)
+            (cond
+                ((< row 3) {
+                    (var mask (bitwise-xor settings-page-mask (shl 2 row)))
+                    (settings-set 'page-mask (if (= mask 0) 1 mask))
+                })
+                ((= row 3) (settings-set 'swap-plus-minus (if settings-swap-plus-minus 0 1)))
+                ((= row 4) (settings-set 'splash-en (if settings-splash 0 1)))
+                ((and (= row 5) (> step 0)) (setq settings-reset-state 'confirm))))
+        ((= settings-section 6)
+            (cond
+                ((< row (length settings-extra-bits))
+                    (settings-set 'extra-mask (bitwise-xor settings-extra-mask (ix settings-extra-bits row))))
+                ((= row (length settings-extra-bits)) (settings-set 'map-page (if settings-map-page 0 1)))
+                (t (settings-set 'focus-ride (if settings-focus-ride 0 1)))))
+        ((= settings-section 5)
+            (cond
+                ((= row 0) (settings-set 'local-auto (if (> step 0) 1 0)))
+                ((= row 1) (settings-set 'local-hz (clamp (+ settings-log-hz step) 1 5)))
+                ((= row 2) (settings-set 'local-keep (clamp (+ settings-log-keep step) 1 32)))))
+        ((= settings-section 7) (settings-change-alert row step))
+        ((< row setting-num) {
+            (var key (ix setting-list-page1 row))
+            (var bounds (ix setting-lim-page1 row))
+            (var value (+ (read-setting key) (* step (ix setting-step-page1 row))))
+            (settings-set key (clamp value (first bounds) (second bounds)))
+        }))
+})
+
+(defun settings-step-tab (step) {
+    (var count (length settings-sections))
+    (setq settings-reset-state nil)
+    (setq settings-section (mod (+ settings-section count step) count))
+    (setq settings-row 0)
+})
+
+(defun settings-menu-press (index)
+    (cond
+        ((eq settings-reset-state 'confirm)
+            (if (= index 1) {
+                (restore-settings)
+                (settings-reload)
+                (setq settings-reset-state 'done)
+            } (setq settings-reset-state nil)))
+        ((= index 0) (settings-step-tab 1))
+        ((= index 3) {
+            (var count (cond
+                ((= settings-section 2) 2)
+                ((= settings-section 5) 3)
+                (t (length (settings-menu-labels)))))
+            (if (> count 0) (setq settings-row (mod (+ settings-row 1) count)))
+        })
+        (t (settings-menu-change (input-button-step index)))))
+
+(defun settings-menu-hold (index)
+    (cond
+        ((= index 3) (settings-close))
+        ((and (= settings-section 7) (or (= index 1) (= index 2)))
+            (settings-menu-change (* 5 (input-button-step index))))
+        ((and (= settings-section 2) (= settings-row 1) (or (= index 1) (= index 2)))
+            (settings-menu-change (* 10 (input-button-step index))))))
+
+(defun settings-row-position (section row)
+    (cond
+        ((= section 0) (list 22 (+ 63 (* 34 row))))
+        ((= section 1) (list (+ 22 (* 224 (mod row 2))) (if (< row 2) 76 190)))
+        (t (list 22 (+ 71 (* 39 row))))))
+
+(defun settings-update-focus (force) {
+    (var target (settings-row-position settings-section settings-row))
+    (cond
+        ((or force (not settings-focus-position) (not-eq settings-section (first settings-menu-last)))
+            (setq settings-focus-at nil))
+        ((not-eq settings-row (second settings-menu-last)) {
+            (setq settings-focus-from settings-focus-position)
+            (setq settings-focus-at (systime))
+        }))
+    (if settings-focus-at {
+        (var progress (clamp01 (/ (secs-since settings-focus-at) 0.14)))
+        (var f (ease-in-out progress))
+        (var (x y) settings-focus-from)
+        (setq settings-focus-position (list
+            (to-i (+ x (* f (- (first target) x))))
+            (to-i (+ y (* f (- (second target) y))))))
+        (if (>= progress 1.0) (setq settings-focus-at nil))
+    } (setq settings-focus-position target))
+})
+
+(defun settings-draw-layout (frame labels values) {
+    (looprange i 0 4 {
+        (var (x y) (settings-row-position 1 i))
+        (img-rectangle frame x y 212 96 color-surface '(rounded 10) '(filled))
+    })
+    (var (focus-x focus-y) settings-focus-position)
+    (img-rectangle frame focus-x focus-y 212 96 (color-mix color-surface color-accent 0.11)
+        '(rounded 10) '(filled))
+    (img-rectangle frame (+ focus-x 16) (+ focus-y 17) 20 2 color-accent '(filled))
+    (looprange i 0 4 {
+        (var (x y) (settings-row-position 1 i))
+        (var active (= i settings-row))
+        (ttf-text frame (+ x 16) (+ y 42) colors-muted-aa font-16 (ix labels i))
+        (ttf-text frame (+ x 16) (+ y 73) (if active colors-accent-aa colors-text-aa)
+            font-24 (ix values i))
+    })
+})
+
+(defun settings-draw-list (frame labels values) {
+    (if labels {
+        (var y (second settings-focus-position))
+        (img-rectangle frame 22 y 436 32 color-surface '(filled) '(rounded 7))
+        (img-rectangle frame 22 (+ y 7) 3 18 color-accent '(filled) '(rounded 1))
+    })
+    (looprange i 0 (length labels) {
+        (var y (second (settings-row-position settings-section i)))
+        (var active (= i settings-row))
+        (ttf-text frame 37 (+ y 23) (if active colors-text-aa colors-muted-aa) font-16 (ix labels i))
+        (page-right frame 442 (+ y 24) (if active colors-accent-aa colors-text-aa)
+            font-24 (ix values i))
+    })
+    (if (not labels)
+        (ttf-text frame 37 96 colors-muted-aa font-16 "No controller settings enabled"))
+})
+
+(defun settings-draw-tabs (frame) {
+    (img-rectangle frame 12 18 456 38 color-surface '(filled) '(rounded 9))
+    (var x 12)
+    (looprange i 0 (length settings-sections) {
+        (var name (ix settings-sections i))
+        (var width (+ 14 (first (ttf-text-dims font-16 name))))
+        (var active (= i settings-section))
+        (if active
+            (img-rectangle frame (+ x 2) 22 (- width 4) 30 color-accent '(filled) '(rounded 7)))
+        (ttf-text frame (+ x 7) 43 (if active colors-on-accent colors-muted-aa) font-16 name)
+        (setq x (+ x width))
+    })
+})
+
+(defun settings-draw-reset (frame) {
+    (img-rectangle frame 22 70 436 179 color-surface '(filled) '(rounded 10))
+    (ttf-text frame 40 115 colors-text-aa font-24 "Restore display defaults?")
+    (ttf-text frame 40 153 colors-muted-aa font-16 "Display settings will be reset.")
+    (ttf-text frame 40 212 colors-accent-aa font-16 "+  Reset")
+    (page-right frame 438 212 colors-muted-aa font-16 "-  Cancel")
+})
+
+(defun page-settings (force) {
+    (var labels (settings-menu-labels))
+    (if (>= settings-row (length labels)) (setq settings-row 0))
+    (var values (settings-menu-values))
+    (var state (list settings-section settings-row labels values settings-reset-state))
+    (if (or force settings-focus-at (not-eq state settings-menu-last)) {
+        (settings-update-focus force)
+        (var frame dashboard-frame)
+        (img-clear frame color-bg)
+        (settings-draw-tabs frame)
+        (cond
+            ((eq settings-reset-state 'confirm) (settings-draw-reset frame))
+            ((= settings-section 1) (settings-draw-layout frame labels values))
+            (t (settings-draw-list frame labels values)))
+        (setq dashboard-dirty true)
+        (setq settings-menu-last state)
+    })
+})
+
+@const-end
