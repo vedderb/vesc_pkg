@@ -187,7 +187,7 @@ Item {
     }
 
     // Delay loops per clock edge. Slower clocks work with longer wires.
-    readonly property var speedNames: ["Normal", "Slower", "Slow", "Very slow"]
+    readonly property var speedNames: ["Normal", "Slow", "Slower", "Very slow"]
     readonly property var speedDelays: [0, 8, 40, 200]
 
     function sendSpeed(cb) {
