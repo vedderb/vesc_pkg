@@ -2,6 +2,7 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.3
 import QtQuick.Dialogs
+import Qt.labs.settings 1.0
 
 import Vedder.vesc.commands 1.0
 import Vedder.vesc.fwhelper 1.0
@@ -52,6 +53,7 @@ Item {
     ListModel { id: uicrModel }
 
     Component.onCompleted: {
+        loadPins()
         var add = function(name, ofs) { uicrModel.append({"name": name, "ofs": ofs, "val": "0xFFFFFFFF"}) }
         for (var i = 0;i < 15;i++) add("NRFFW[" + i + "]", 0x14 + i * 4)
         for (i = 0;i < 12;i++) add("NRFHW[" + i + "]", 0x50 + i * 4)
@@ -104,7 +106,8 @@ Item {
         function onCustomAppDataReceived(data) {
             var b = new Uint8Array(data)
             if (b[0] === cmdPrint) {
-                termOut.text += String.fromCharCode.apply(null, b.subarray(1))
+                // apply() reads a typed array view as zeros in QML, so it is copied first.
+                termOut.text += String.fromCharCode.apply(null, Array.from(b.subarray(1)))
                 termOut.cursorPosition = termOut.length
                 return
             }
@@ -139,7 +142,10 @@ Item {
         var blBms = "://res/bootloaders_bms/generic.bin"
 
         if (res === 1) {
-            var hws = fwHelper.getHardwares(VescIf.getLastFwRxParams(), "")
+            // The target is an ESC, whatever this device is, such as an Express.
+            var params = VescIf.getLastFwRxParams()
+            params.hwType = 0
+            var hws = fwHelper.getHardwares(params, "")
             for (var name in hws) {
                 fw(name, hws[name] + "/VESC_default.bin", "://res/bootloaders/generic.bin", 0xE0000)
             }
@@ -175,7 +181,12 @@ Item {
         fwList.currentIndex = -1
     }
 
+    property var termHistory: []
+    property int termHistoryPos: 0
+
     function runTerminal(line) {
+        if (termHistory[termHistory.length - 1] !== line) termHistory.push(line)
+        termHistoryPos = termHistory.length
         termOut.text += "> " + line + "\n"
         busy = true
         send(cmdTerminal, Array.from(line, function(c) { return c.charCodeAt(0) & 255 }), function(res) {
@@ -195,6 +206,30 @@ Item {
         send(cmdSetDelay, [d >> 8, d & 255], cb)
     }
 
+    // The pins and speed of the last connection, per device, as {uuid: [dio, clk, speed]}.
+    Settings {
+        id: prefs
+        category: "swd_prog"
+        property string pins: "{}"
+    }
+
+    readonly property string uuid: Utility.uuid2Str(VescIf.getLastFwRxParams().uuid, false)
+
+    function loadPins() {
+        var p = JSON.parse(prefs.pins)[uuid]
+        if (p) {
+            dioBox.currentIndex = p[0]
+            clkBox.currentIndex = p[1]
+            speedBox.currentIndex = p[2] || 0
+        }
+    }
+
+    function savePins(dio, clk) {
+        var all = JSON.parse(prefs.pins)
+        all[uuid] = [dio, clk, speedBox.currentIndex]
+        prefs.pins = JSON.stringify(all)
+    }
+
     function connectTarget(dio, clk) {
         busy = true
         statusText.text = "Connecting..."
@@ -208,6 +243,7 @@ Item {
 
             send(cmdConnect, [], function(res) {
                 setTarget(res)
+                if (res > 0) savePins(dio, clk)
                 busy = false
                 statusText.text = ""
                 if (res === -2) fail("Connect", "Could not recognize target.")
@@ -709,6 +745,13 @@ Item {
                             placeholderText: "Command"
                             inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                             onAccepted: if (runBtn.enabled) runBtn.clicked()
+                            Keys.onUpPressed: {
+                                if (termHistoryPos > 0) text = termHistory[--termHistoryPos]
+                            }
+                            Keys.onDownPressed: {
+                                if (termHistoryPos < termHistory.length) termHistoryPos++
+                                text = termHistoryPos < termHistory.length ? termHistory[termHistoryPos] : ""
+                            }
                         }
 
                         Button {
