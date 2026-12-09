@@ -224,9 +224,9 @@ Item {
         }
     }
 
-    function savePins(dio, clk) {
+    function savePins() {
         var all = JSON.parse(prefs.pins)
-        all[uuid] = [dio, clk, speedBox.currentIndex]
+        all[uuid] = [dioBox.currentIndex, clkBox.currentIndex, speedBox.currentIndex]
         prefs.pins = JSON.stringify(all)
     }
 
@@ -243,7 +243,7 @@ Item {
 
             send(cmdConnect, [], function(res) {
                 setTarget(res)
-                if (res > 0) savePins(dio, clk)
+                if (res > 0) savePins()
                 busy = false
                 statusText.text = ""
                 if (res === -2) fail("Connect", "Could not recognize target.")
@@ -490,6 +490,7 @@ Item {
                         model: speedNames
                         enabled: !busy
                         onActivated: sendSpeed(function(res) {
+                            if (res === 1) savePins()
                             statusText.text = res === 1 ? "Speed: " + speedNames[currentIndex] : "Could not set the speed"
                         })
                     }
@@ -608,6 +609,15 @@ Item {
                         text: target > 0 ? "No firmwares for this target" : "Connect to a target to see its firmwares"
                     }
 
+                    TextField {
+                        id: fwFilter
+                        Layout.fillWidth: true
+                        visible: fwModel.count > 1
+                        placeholderText: "Filter"
+                        inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                        onTextChanged: fwList.currentIndex = -1
+                    }
+
                     ListView {
                         id: fwList
                         Layout.fillWidth: true
@@ -617,8 +627,11 @@ Item {
                         model: fwModel
                         ScrollBar.vertical: ScrollBar {}
 
+                        // Rows are hidden instead of removed, so that the index into fwModel stays valid.
                         delegate: ItemDelegate {
                             width: ListView.view.width
+                            visible: name.toLowerCase().indexOf(fwFilter.text.trim().toLowerCase()) >= 0
+                            height: visible ? implicitHeight : 0
                             text: name
                             highlighted: ListView.isCurrentItem
                             onClicked: fwList.currentIndex = index
