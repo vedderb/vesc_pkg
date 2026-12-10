@@ -37,6 +37,9 @@
 (def settings-batt-ramp false)
 
 (def settings-splash true)
+
+; Clock and ambient temperature in the top right corner.
+(def settings-corner true)
 (def settings-slot-mins (list 0.0 0.0 0.0 0.0))
 (def settings-slot-maxs (list 100.0 100.0 100.0 100.0))
 
@@ -125,6 +128,7 @@
 
     (batt-ramp . (77 i))
     (splash-en . (78 i))
+    (corner-en . (79 i))
 ))
 
 (defun print-settings ()
@@ -218,6 +222,7 @@
         (setq settings-icon-mask (setting-clamp (read-setting 'icon-mask) 0 0x3F 0x3F))
         (setq settings-batt-ramp (setting-flag 'batt-ramp false))
         (setq settings-splash (setting-flag 'splash-en true))
+        (setq settings-corner (setting-flag 'corner-en true))
         (setq color-accent (setting-clamp (read-setting 'col-accent) 0 0xFFFFFF 0x00C8FF))
         (setq color-text (setting-clamp (read-setting 'col-text) 0 0xFFFFFF 0xfbfcfc))
         (setq settings-slots (map (fn (n) (setting-clamp (read-setting n) 0 17 0))
@@ -367,7 +372,8 @@
             (str-from-n (ix settings-slot-maxs 2) "%.0f ")
             (str-from-n (ix settings-slot-maxs 3) "%.0f ")
             (str-from-n (if settings-batt-ramp 1 0) "%d ")
-            (str-from-n (if settings-splash 1 0) "%d")
+            (str-from-n (if settings-splash 1 0) "%d ")
+            (str-from-n (if settings-corner 1 0) "%d")
 )))
 
 (defun restore-settings ()
@@ -415,6 +421,7 @@
         (write-setting 'icon-mask 0x3F)
         (write-setting 'batt-ramp 0)
         (write-setting 'splash-en 1)
+        (write-setting 'corner-en 1)
 
         (write-setting 'col-accent 0x00C8FF)
         (write-setting 'col-text 0xfbfcfc)

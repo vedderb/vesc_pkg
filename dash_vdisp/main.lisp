@@ -67,6 +67,7 @@
 (import "font/roboto-bold-36-4c.bin" 'font-36)
 (import "font/roboto-bold-64-2c.bin" 'font-64)
 (import "font/roboto-bold-16-2c.bin" 'font-16-2c)
+(import "font/roboto-bold-12-2c.bin" 'font-12-2c)
 
 (defun setting-update (op) {
         (if (> setting-num 0) {
