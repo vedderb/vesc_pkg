@@ -230,12 +230,11 @@
             (progn
                 (log-configure id loglist)
 
-                (log-start
-                    id ; CAN id
-                    (length loglist) ; Field num
-                    rate ; Rate Hz
-                    true ; Append time
-                    append-gnss ; Append gnss
+                (var fields (length loglist))
+                ; Older firmware only accepts five arguments.
+                (if (or (not (rest-args 0))
+                        (eq (first (trap (log-start id fields rate true append-gnss true))) 'exit-error))
+                    (log-start id fields rate true append-gnss)
                 )
 
                 (def log-running true)
@@ -261,6 +260,7 @@
         (write-setting 'log-local log-local)
         (write-setting 'log-can log-can)
         (write-setting 'log-bms log-bms)
+        (write-setting 'log-binary (rest-args 0))
         (send-data "Settings Saved!")
 })
 
@@ -283,6 +283,7 @@
         (log-local   . (5 b))
         (log-can     . (6 b))
         (log-bms     . (7 b))
+        (log-binary  . (8 b))
 ))
 
 (defun print-settings ()
@@ -301,7 +302,7 @@
         (cond
             ((eq type 'i) (eeprom-read-i addr))
             ((eq type 'f) (eeprom-read-f addr))
-            ((eq type 'b) (!= (eeprom-read-i addr) 0))
+            ((eq type 'b) (!= (or (eeprom-read-i addr) 0) 0))
 )))
 
 (defun write-setting (name val)
@@ -323,6 +324,7 @@
         (write-setting 'log-local true)
         (write-setting 'log-can true)
         (write-setting 'log-bms false)
+        (write-setting 'log-binary false)
         (write-setting 'ver-code settings-version)
 })
 
@@ -336,6 +338,7 @@
             (if (read-setting 'log-local) "1 " "0 ")
             (if (read-setting 'log-can) "1 " "0 ")
             (if (read-setting 'log-bms) "1 " "0 ")
+            (if (read-setting 'log-binary) "1 " "0 ")
 )))
 
 (defun send-msg (text)
@@ -380,6 +383,7 @@
                 (read-setting 'log-can)
                 (read-setting 'log-bms)
                 (read-setting 'log-rate)
+                (read-setting 'log-binary)
         ))
 })
 
