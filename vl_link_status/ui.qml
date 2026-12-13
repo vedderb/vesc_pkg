@@ -49,6 +49,7 @@ Item {
     property real logRate:   10.0
     property bool logLte:    true
     property bool logAtBoot: false
+    property bool logBinary: false
     property bool smsOn:     false
     property int  nPending:  0
     property string ownerNum: ""
@@ -242,6 +243,7 @@ Item {
     property int sRate: 10
     property bool sLte: false
     property bool sBoot: false
+    property bool sBinary: false
     property bool sSms: false
     property bool sMqtt: false
     property int sInt: 60
@@ -258,6 +260,7 @@ Item {
         sRate   = rateBox.rates[rateBox.currentIndex]
         sLte    = lteBox.checked
         sBoot   = bootBox.checked
+        sBinary = binaryBox.checked
         sSms    = smsBox.checked
         sMqtt   = mqttBox.checked
         sInt    = Math.round(intSlider.value)
@@ -269,7 +272,7 @@ Item {
         switch (n) {
         case 0:
             return "(cfg " + sRate + ".0 " + (sLte ? "1" : "0") + " " +
-                   (sBoot ? "1" : "0") + ")"
+                   (sBoot ? "1" : "0") + " " + (sBinary ? "1" : "0") + ")"
         case 1:
             return "(sms-cfg \"" + sNum + "\" " + (sSms ? "1" : "0") + ")"
         // Broker details before the enable, so the modem thread never
@@ -1004,6 +1007,14 @@ Item {
                         }
 
                         Switch {
+                            id: binaryBox
+                            enabled: typeof VescIf.openLogForAnalysis === "function"
+                            width: parent.width
+                            text: "Efficient binary logs (.vesclog)"
+                            checked: logBinary
+                        }
+
+                        Switch {
                             id: bootBox
                             width: parent.width
                             text: "Start logging automatically"
@@ -1246,7 +1257,11 @@ Item {
         // Hands the bytes straight to VESC Tool's log analysis view. This is
         // what makes logs usable on mobile, where there is no file browser
         // and nowhere to save a file to.
-        if (VescIf.loadRtLogFile(data)) {
+        if (typeof VescIf.openLogForAnalysis === "function") {
+            if (!VescIf.openLogForAnalysis(name, data)) {
+                VescIf.emitStatusMessage("Could not open " + name, false)
+            }
+        } else if (VescIf.loadRtLogFile(data)) {
             VescIf.emitStatusMessage("Loaded " + name, true)
         } else {
             VescIf.emitStatusMessage("Could not parse " + name, false)
@@ -1339,6 +1354,7 @@ Item {
             logging   = (f & 64) !== 0
             logLte    = (f & 128) !== 0
             logAtBoot = (f & 256) !== 0
+            logBinary = (f & 8192) !== 0
             smsOn     = (f & 512) !== 0
             guardOn   = (f & 1024) !== 0
             mqttOn    = (f & 2048) !== 0
