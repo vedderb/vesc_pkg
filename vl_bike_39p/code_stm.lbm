@@ -413,12 +413,11 @@
             (progn
                 (log-configure id loglist)
 
-                (log-start
-                    id ; CAN id
-                    (length loglist) ; Field num
-                    rate ; Rate Hz
-                    true ; Append time
-                    append-gnss ; Append gnss
+                (var fields (length loglist))
+                ; Older firmware only accepts five arguments.
+                (if (or (not (rest-args 0))
+                        (eq (first (trap (log-start id fields rate true append-gnss true))) 'exit-error))
+                    (log-start id fields rate true append-gnss)
                 )
 
                 (def log-running true)
@@ -444,6 +443,7 @@
             false ; CAN
             true ; BMS
             10 ; Rate
+            (rest-args 0) ; Binary log
         )
 })
 

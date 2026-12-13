@@ -129,12 +129,18 @@ Item {
                     anchors.fill: parent
                     spacing: 0
 
+                    CheckBox {
+                        id: binaryLog
+                        text: "Efficient binary logs"
+                        enabled: typeof VescIf.openLogForAnalysis === "function"
+                    }
+
                     Button {
                         text: "Start Logging"
                         Layout.fillWidth: true
 
                         onClicked: {
-                            sendCode("(start-log-defaults)")
+                            sendCode("(start-log-defaults " + binaryLog.checked + ")")
                         }
                     }
 
