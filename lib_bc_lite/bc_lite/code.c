@@ -31,6 +31,7 @@ HEADER
 #define SYMTAB_H_
 #define _LISPBM_MEMORY_H_
 #define LBM_DYN_LIB_H_
+#define EVAL_BC_H_
 #define LBM_USE_BYTECODE
 #define LBM_USE_BC_LITE
 
@@ -43,23 +44,21 @@ static inline lbm_type lbm_type_of(lbm_value x) {
 static inline bool lbm_is_cons(lbm_value x) { return (x & (LBM_CONS_TYPE_MASK | LBM_PTR_BIT)) == LBM_EXACT_CONS_MASK; }
 static inline bool lbm_is_symbol(lbm_value x) { return !(x & LBM_LOW_RESERVED_BITS); }
 static inline bool lbm_is_symbol_nil(lbm_value x) { return !x; }
-static inline bool lbm_is_symbol_merror(lbm_value x) { return x == ENC_SYM_MERROR; }
 static inline lbm_uint lbm_dec_sym(lbm_value x) { return x >> LBM_VAL_SHIFT; }
 static inline lbm_int lbm_dec_i(lbm_value x) { return (lbm_int)x >> LBM_VAL_SHIFT; }
 static inline lbm_value lbm_enc_i(lbm_int x) { return ((lbm_uint)x << LBM_VAL_SHIFT) | LBM_TYPE_I; }
 
 #define lbm_car(x)							VESC_IF->lbm_car(x)
 #define lbm_cdr(x)							VESC_IF->lbm_cdr(x)
-#define lbm_cons(a, b)						VESC_IF->lbm_cons(a, b)
 #define lbm_malloc(n)						VESC_IF->malloc(n)
 #define lbm_free(p)							VESC_IF->free(p)
 #define lbm_get_symbol_by_name				VESC_IF->lbm_get_symbol_by_name
 #define lbm_add_extension					VESC_IF->lbm_add_extension
 #define lbm_heap_allocate_array				VESC_IF->lbm_create_byte_array
-#define lbm_heap_allocate_lisp_array		VESC_IF->lbm_create_lisp_array
 #define lbm_global_env_lookup				VESC_IF->lbm_global_env_lookup
 #define lbm_get_name_by_symbol				VESC_IF->lbm_get_name_by_symbol
 #define lbm_dyn_lib_find					VESC_IF->lbm_dyn_lib_find
+#define lbm_bc_create						VESC_IF->lbm_bc_create
 
 // newlib's strstr is 1.4 KB, and this one only searches short strings
 static const char *lib_strstr(const char *s, const char *w) {
