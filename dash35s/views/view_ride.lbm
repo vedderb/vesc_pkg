@@ -1,0 +1,265 @@
+@const-start
+
+(def live-panel nil)
+
+(defun dashboard-draw-speed (buffer speed) {
+    (var number (str-from-n (abs speed) "%.0f"))
+    (var unit (u-speed-str))
+    (var unit-offset (+ (first (ttf-text-dims font-90 number)) 10))
+    (var width (+ unit-offset (first (ttf-text-dims font-24 unit))))
+    (var buffer-width (first (img-dims buffer)))
+    (var centered (/ (- buffer-width (- unit-offset 10)) 2))
+    (var x (clamp centered 0 (clamp (- buffer-width width) 0 buffer-width)))
+    (ttf-text buffer x 76 (list color-bg color-text) font-90 number)
+    (ttf-text buffer (+ x unit-offset) 76 colors-muted-aa font-24 unit)
+})
+
+(defun dashboard-draw-temperature (buffer label temp warning) {
+    (var progress (clamp01 (/ (to-float temp) (if (> warning 1.0) warning 1.0))))
+    (var hot (>= temp warning))
+    (var tint (if hot (ix colors-crit 3) color-accent))
+    (img-clear buffer color-bg)
+    (img-arc buffer 46 46 39 146 394 color-track '(thickness 5) '(rounded))
+    (if (> progress 0.0)
+        (img-arc buffer 46 46 39 146 (+ 146 (* 248 progress)) tint '(thickness 5) '(rounded)))
+    (ttf-txt-center (if (< temp -100) "--" (str-from-n (u-temp temp) "%.0f")) font-32 buffer
+        (if hot colors-crit colors-text-aa) 56)
+    (ttf-txt-center (str-merge label " " (u-temp-str)) font-16 buffer colors-muted-aa 93)
+})
+
+(defun dashboard-battery-value (buffer x number unit) {
+    (var unit-x (+ x (first (ttf-text-dims font-32 number)) 5))
+    (loopforeach offset '((-1 0) (1 0) (0 -1) (0 1)) {
+        (ttf-text buffer (+ x (first offset)) (+ 34 (second offset)) colors-shadow-aa font-32 number)
+        (ttf-text buffer (+ unit-x (first offset)) (+ 33 (second offset)) colors-shadow-aa font-24 unit)
+    })
+    (ttf-text buffer x 34 colors-text-aa font-32 number)
+    (ttf-text buffer unit-x 33 colors-muted-aa font-24 unit)
+})
+
+(def ride-cell-full nil)
+(def ride-cell-edge nil)
+(def ride-cell-state nil)
+
+(defun ride-draw-cell (buffer tint strength) {
+    (img-clear buffer color-surface)
+    (looprange y 0 29 {
+        (var inset (cond ((or (= y 0) (= y 28)) 2) ((or (= y 1) (= y 27)) 1) (t 0)))
+        (var light (* strength (- 0.88 (* 0.40 (/ y 28.0)))))
+        (img-line buffer inset y (- 10 inset) y (color-mix color-track tint light))
+    })
+})
+
+(defun ride-prepare-cells (charge remainder) {
+    (if (not ride-cell-full) {
+        (setq ride-cell-full (img-buffer dm-pool 'rgb565 11 29))
+        (setq ride-cell-edge (img-buffer dm-pool 'rgb565 11 29))
+    })
+    (var state (list charge color-track color-surface))
+    (if (not-eq state ride-cell-state) {
+        (var tint (battery-soc-color charge))
+        (ride-draw-cell ride-cell-full tint 1.0)
+        (if (> remainder 0.0) (ride-draw-cell ride-cell-edge tint remainder))
+        (setq ride-cell-state state)
+    })
+})
+
+(defun dashboard-draw-battery (buffer percent voltage flow) {
+    (var charge (if percent (clamp percent 0 100) 0))
+    (var percent-text (if percent (str-from-n charge "%d") "--"))
+    (var voltage-text (if voltage (str-from-n voltage "%.1f") "--"))
+    (var percent-width (+ (first (ttf-text-dims font-32 percent-text))
+        (first (ttf-text-dims font-24 "%")) 5))
+    (var voltage-width (+ (first (ttf-text-dims font-32 voltage-text))
+        (first (ttf-text-dims font-24 "V")) 5))
+    (var label-width (+ percent-width voltage-width 32))
+    (var label-x (/ (- 440 label-width) 2))
+    (var segments (/ (* charge 24.0) 100.0))
+    (var whole (to-i segments))
+    (var remainder (- segments whole))
+
+    (ride-prepare-cells charge remainder)
+    (var power (* 12.0 (abs flow)))
+    (var flow-color (if (> flow 0.0) color-drive color-regen))
+
+    (img-clear buffer color-bg)
+    (img-rectangle buffer 0 4 440 46 color-surface '(filled) '(rounded 6))
+    (img-rectangle buffer 0 4 440 46 color-border '(rounded 6))
+    (img-rectangle buffer 441 19 7 16 color-border '(filled) '(rounded 2))
+    (img-line buffer 219 39 219 46 color-border)
+    (looprange i 0 24 {
+        (var x (+ 9 (* i 18)))
+        (var from-center (if (> flow 0.0) (- i 12) (- 11 i)))
+        (var active (if (>= from-center 0) (clamp01 (- power from-center)) 0.0))
+
+        (cond
+            ((< i whole) (img-blit buffer ride-cell-full x 9 -1))
+            ((and (= i whole) (> remainder 0.0)) (img-blit buffer ride-cell-edge x 9 -1))
+            (t (img-rectangle buffer x 9 11 29 color-track '(filled) '(rounded 2))))
+        (img-rectangle buffer x 41 11 5 (color-mix color-track flow-color active)
+            '(filled) '(rounded 1))
+    })
+    (dashboard-battery-value buffer label-x percent-text "%")
+    (dashboard-battery-value buffer (+ label-x percent-width 32) voltage-text "V")
+})
+
+(defun dashboard-power-flow (current draw-peak regen-peak) {
+    (var limits (or (controller-current-limits)
+        (and (not standalone-active) can-pack-limits
+            (< (secs-since (ix can-pack-limits 2)) 3.0) can-pack-limits)))
+    (var regen (< current 0.0))
+    (var limit (if limits
+        (if regen (second limits) (first limits))
+        (* 1.20 (if regen regen-peak draw-peak))))
+    (clamp (/ current (if (> limit 1.0) limit 1.0)) -1.0 1.0)
+})
+
+(defun slot-colors (i)
+    (if (= (ix settings-slot-modes i) 0) colors-text-aa {
+        (var lo (ix settings-slot-mins i))
+        (var hi (ix settings-slot-maxs i))
+        (var value (slot-value (ix settings-slots i)))
+        (var fraction (if (<= hi lo) 0.0 (/ (- value lo) (- hi lo))))
+        (cond
+            ((> fraction 0.85) colors-crit)
+            ((> fraction 0.6) colors-warn)
+            (t colors-ok))
+    }))
+
+(defun get-ride-slots-state ()
+    (map (fn (source)
+        (if (slot-live source) (page-number (slot-value source) (slot-fmt source)) "--"))
+        settings-slots))
+
+(def ride-slots-state nil)
+(def ride-slots-colors nil)
+
+(defun ride-draw-slots (force) {
+    (var state (get-ride-slots-state))
+    (var colors (map slot-colors '(0 1 2 3)))
+    (if (not live-panel) (setq live-panel (img-buffer dm-pool 'rgb565 144 54)))
+
+    (if (or force (not-eq state ride-slots-state) (not-eq colors ride-slots-colors)) {
+        (looprange i 0 4 {
+            (var slot (settings-slot-at i))
+            (var value (ix state slot))
+            (var palette (ix colors slot))
+            (if (or force (not-eq value (ix ride-slots-state slot)) (not-eq palette (ix ride-slots-colors slot))) {
+                (var source (ix settings-slots slot))
+                (img-clear live-panel color-bg)
+                (ttf-txt-center (slot-label source) font-16 live-panel colors-text-aa 16)
+
+                (var unit (slot-unit source))
+                (var unit-width (+ 5 (first (ttf-text-dims font-16 unit))))
+                (var space (- 140 unit-width))
+                (var font (cond
+                    ((<= (first (ttf-text-dims font-38 value)) space) font-38)
+                    ((<= (first (ttf-text-dims font-32 value)) space) font-32)
+                    ((<= (first (ttf-text-dims font-24 value)) space) font-24)
+                    (t font-16)))
+                (var width (+ unit-width (first (ttf-text-dims font value))))
+                (page-value live-panel (/ (- 144 width) 2) 49 value unit font palette)
+                (dashboard-compose live-panel (if (= (mod i 2) 0) 10 326) (if (< i 2) 50 208))
+            })
+        })
+        (setq ride-slots-state state)
+        (setq ride-slots-colors colors)
+    })
+})
+
+(def ride-buffers nil)
+(def ride-last-state nil)
+(def ride-shown-flow 0.0)
+(def ride-draw-peak 20.0)
+(def ride-regen-peak 10.0)
+(def ride-peak-source nil)
+(def ride-pack-current 0.0)
+
+(defun ride-track-current () {
+    (var source (if standalone-active standalone-esc-id 'dash-esc))
+    (var current (if (and (esc-live) (voltage-live) (> stats-vin 1.0))
+        (/ (* stats-kw 1000.0) stats-vin) 0.0))
+    (setq ride-pack-current current)
+    (if (not-eq source ride-peak-source) {
+        (setq ride-peak-source source)
+        (setq ride-draw-peak 20.0)
+        (setq ride-regen-peak 10.0)
+    })
+    (if (> current ride-draw-peak) (setq ride-draw-peak current))
+    (if (< current (- ride-regen-peak)) (setq ride-regen-peak (- current)))
+})
+
+(defun ride-draw-cruise (buffer speed power) {
+    (img-clear buffer color-bg)
+    (cond
+        (speed {
+            (img-rectangle buffer 4 2 124 28 color-surface '(filled) '(rounded 11))
+            (ttf-txt-center (page-number speed "Cruise %.0f") font-16 buffer colors-green-icon 22)
+        })
+        (power
+            (ttf-txt-center (page-number (/ power 100.0) "%+.2f kW") font-24 buffer
+                (if (< power 0) (second energy-palettes) (first energy-palettes)) 24)))
+    (dashboard-compose buffer 174 217)
+})
+
+(defun page-ride (force) {
+    (if (not ride-buffers)
+        (setq ride-buffers (list
+            (img-buffer dm-pool 'rgb565 224 108)
+            (img-buffer dm-pool 'rgb565 92 104)
+            (img-buffer dm-pool 'rgb565 448 52)
+            (img-buffer dm-pool 'rgb565 132 31))))
+    (if force {
+        (img-rectangle dashboard-frame 0 49 480 271 color-bg '(filled))
+        (setq dashboard-dirty true)
+    })
+    (if (not settings-focus-ride) (ride-draw-slots force))
+
+    (var speed-state (list (if (speed-live) (round (u-speed (speed-kmh))))
+        (and battery-a-connected battery-a-charging) battery-a-chg-time))
+    (var esc (if (temps-live) stats-temp-esc -200))
+    (var motor (if (temps-live) stats-temp-motor -200))
+    (var charge (if (soc-live) (battery-soc-percent)))
+    (var voltage (if (voltage-live) (* 0.1 (round (* stats-vin 10)))))
+    (var flow (dashboard-power-flow ride-pack-current ride-draw-peak ride-regen-peak))
+    (var gap (- flow ride-shown-flow))
+    (var moving (> (abs gap) 0.004))
+    (setq ride-shown-flow (if moving (+ ride-shown-flow (* gap 0.28)) flow))
+    (if (not (and voltage (esc-live))) (setq ride-shown-flow 0.0))
+    (var pack-state (list charge voltage (round (* ride-shown-flow 240))))
+    (var power (if (and (esc-live) (not (second speed-state))) (round (* stats-kw 100))))
+    (var cruise (and (icon-on 5) (cruise-live) (round (u-speed cruise-control-speed))))
+
+    (if (or force (not-eq pack-state (ix ride-last-state 3))) {
+        (dashboard-draw-battery (ix ride-buffers 2) charge voltage ride-shown-flow)
+        (dashboard-compose (ix ride-buffers 2) 16 262)
+    })
+    (if (or force (not-eq esc (ix ride-last-state 1))) {
+        (dashboard-draw-temperature (second ride-buffers) "ESC" esc settings-esc-hot)
+        (dashboard-compose (second ride-buffers) 36 104)
+    })
+    (if (or force (not-eq motor (ix ride-last-state 2))) {
+        (dashboard-draw-temperature (second ride-buffers) "Motor" motor settings-motor-hot)
+        (dashboard-compose (second ride-buffers) 352 104)
+    })
+    (if (or force (not-eq speed-state (first ride-last-state))) {
+        (var buffer (first ride-buffers))
+        (img-clear buffer color-bg)
+        (cond
+            ((second speed-state) {
+                (var minutes (to-i (ix speed-state 2)))
+                (img-blit buffer img-charging 60 0 0 (list 'palette colors-charging) '(scale 0.65))
+                (ttf-txt-center "Time left" font-16 buffer colors-muted-aa 74)
+                (ttf-txt-center (str-merge (str-from-n (/ minutes 60) "%dh ")
+                    (str-from-n (mod minutes 60) "%02dmin")) font-24 buffer colors-text-aa 101)
+            })
+            ((first speed-state) (dashboard-draw-speed buffer (first speed-state)))
+            (t (ttf-txt-center "No speed data" font-24 buffer colors-warn)))
+        (dashboard-compose buffer 128 104)
+    })
+    (if (or force (not-eq cruise (ix ride-last-state 4)) (not-eq power (ix ride-last-state 5)))
+        (ride-draw-cruise (ix ride-buffers 3) cruise power))
+    (setq ride-last-state (list speed-state esc motor pack-state cruise power))
+})
+
+@const-end
