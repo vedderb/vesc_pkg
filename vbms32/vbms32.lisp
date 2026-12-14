@@ -64,7 +64,7 @@
         (mutex-lock buz-mutex)
 
         (loopwhile (> times 0) {
-                (pwm-set-duty 0.5 0)
+                (pwm-set-duty 0.2 0)
                 (sleep dt)
                 (pwm-set-duty 0.0 0)
                 (sleep dt)
@@ -978,6 +978,10 @@
                 (gpio-write 9 0) ; Enable CAN
                 (sleep 5)
         })
+
+        ; Reset if the CPU hangs, e.g. in an interrupt storm. Trapped as firmware
+        ; older than 8.00 does not have task-wdt-enable.
+        (trap (task-wdt-enable 20.0))
 
         (def charge-dis-ts (systime))
         (def t-last (systime))
