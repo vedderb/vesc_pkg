@@ -23,6 +23,12 @@
 (f-write f roboto-bold-12-4c)
 (f-close f)
 
+; Cell page with more than 24 cells
+(define roboto-bold-12-2c (ttf-prepare roboto 12 'indexed2 "0123456789."))
+(def f (f-open "roboto-bold-12-2c.bin" "w"))
+(f-write f roboto-bold-12-2c)
+(f-close f)
+
 (define roboto-bold-32-4c (ttf-prepare roboto 32 'indexed4 "D0123456789.+-"))
 (def f (f-open "roboto-bold-32-4c.bin" "w"))
 (f-write f roboto-bold-32-4c)

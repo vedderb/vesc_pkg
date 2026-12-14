@@ -164,7 +164,7 @@ Item {
             if (!str.startsWith("cfg ")) { return }
             // drop the tag so the indices below match cfg-cfg field order
             var v = str.trim().split(" ").slice(1)
-            if (v.length < 47) { return }
+            if (v.length < 48) { return }
 
             loading = true
             speedMetric.checked = parseInt(v[0]) === 1
@@ -221,6 +221,7 @@ Item {
             }
             battRampBox.checked = parseInt(v[45]) === 1
             splashBox.checked = parseInt(v[46]) === 1
+            cornerBox.checked = parseInt(v[47]) === 1
 
             loading = false
             haveRead = true
@@ -824,6 +825,17 @@ Item {
                         text: modelData
                         checked: true
                         onClicked: if (!loading) setIconBit(iconIndex, checked)
+                    }
+                }
+
+                CheckBox {
+                    id: cornerBox
+                    text: "Clock and temperature, top right"
+                    checked: true
+                    onClicked: {
+                        if (!loading) {
+                            setSetting("corner-en", checked ? 1 : 0)
+                        }
                     }
                 }
             }

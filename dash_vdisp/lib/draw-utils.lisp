@@ -8,8 +8,10 @@
         (var colors (if (ix (rest-args) 0) (ix (rest-args) 0) '(0 1 2 3)))
         (var py (if (ix (rest-args) 1) (ix (rest-args) 1) (+ h-glyph (/ (- h-img h-glyph) 2))))
 
+        (var dx (if (ix (rest-args) 2) (ix (rest-args) 2) 0))
+
         (ttf-text imgbuf
-            (/ (- w-img w-txt) 2)
+            (+ (/ (- w-img w-txt) 2) dx)
             py
             colors font txt
         )
