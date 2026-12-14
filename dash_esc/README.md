@@ -15,6 +15,8 @@ To use reverse APP ADC needs to use the mode **Current Reverse Button** or **Cur
 
 A display button can start and stop logging, using the settings already on this page. The display shows Log Started or Log Stopped when the controller reports the change, so it says what actually happened rather than what the button asked for.
 
+Select **Efficient binary logs** to record smaller `.vesclog` files on VESC Express. VESC Tool opens these files and exports CSV. Older firmware continues to write CSV.
+
 The log is closed when a display reports that power is about to go, as well as on the controller's own shutdown, so the last records are not lost when the bike is switched off at the display.
 
 ## Servicing
@@ -28,6 +30,9 @@ If the stored motor parameters cannot describe a real motor, the profile is susp
 **Capture these limits as the baseline** records the limits to restore whenever a display goes away or the profile is suspended. Press it once the controller is configured the way you want it.
 
 ## Changelog
+
+**Version 2.6 (2026-12-12)**
+* Optional binary recording on VESC Express
 
 **Version 2.5 (2026-10-15)**
 * Support for mapping the Dash16 throttle to ADC1 or ADC2

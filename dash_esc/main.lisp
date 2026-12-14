@@ -318,6 +318,7 @@
                                         (read-setting 'log-can)
                                         (read-setting 'log-bms)
                                         (read-setting 'log-rate)
+                                        (read-setting 'log-binary)
                                     )
                                 )
                         })
@@ -544,12 +545,11 @@
             (progn
                 (log-configure id loglist)
 
-                (log-start
-                    id ; CAN id
-                    (length loglist) ; Field num
-                    rate ; Rate Hz
-                    true ; Append time
-                    append-gnss ; Append gnss
+                (var fields (length loglist))
+                ; Older firmware only accepts five arguments.
+                (if (or (not (rest-args 0))
+                        (eq (first (trap (log-start id fields rate true append-gnss true))) 'exit-error))
+                    (log-start id fields rate true append-gnss)
                 )
 
                 (def log-running true)
@@ -576,6 +576,7 @@
         (write-setting 'log-rate (rest-args 5))
         (write-setting 'log-at-boot (rest-args 6))
         (write-setting 'throttle-mode (rest-args 7))
+        (write-setting 'log-binary (rest-args 8))
         (send-data "Settings Saved!")
 })
 
@@ -622,6 +623,7 @@
         (mode-3-current-brk . (20 f))
 
         (throttle-mode      . (21 i))
+        (log-binary         . (22 b))
 ))
 
 (defun print-settings ()
@@ -640,7 +642,7 @@
         (cond
             ((eq type 'i) (eeprom-read-i addr))
             ((eq type 'f) (eeprom-read-f addr))
-            ((eq type 'b) (!= (eeprom-read-i addr) 0))
+            ((eq type 'b) (!= (or (eeprom-read-i addr) 0) 0))
 )))
 
 (defun write-setting (name val)
@@ -662,6 +664,7 @@
         (write-setting 'log-local true)
         (write-setting 'log-can true)
         (write-setting 'log-bms false)
+        (write-setting 'log-binary false)
         (write-setting 'ver-code settings-version)
 
         (write-setting 'mode-r-speed 15.0)
@@ -696,6 +699,7 @@
             (if (read-setting 'log-can) "1 " "0 ")
             (if (read-setting 'log-bms) "1 " "0 ")
             (str-from-n (read-setting 'throttle-mode) "%d ")
+            (if (read-setting 'log-binary) "1 " "0 ")
 )))
 
 (defun send-modes ()
@@ -945,6 +949,7 @@
                 (read-setting 'log-can)
                 (read-setting 'log-bms)
                 (read-setting 'log-rate)
+                (read-setting 'log-binary)
         ))
 })
 

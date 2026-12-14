@@ -78,6 +78,7 @@
 (def ee-rate     1)
 (def ee-lte      2)
 (def ee-at-boot  3)
+(def ee-binary  35)    ; member slots end at 34
 (def log-at-boot false)
 
 ; SMS control
@@ -175,6 +176,7 @@
 
 (def sd-ok    false)   ; card mounted
 (def log-on   false)
+(def log-binary false)
 (def log-rate 10.0)    ; Hz. 10 is the stock rate used by the vesc_pkg logger.
 (def log-lte  true)    ; append LTE signal / attach to each row
 (def loglist  nil)
@@ -490,7 +492,8 @@
        (if sim-ok 8 0)      (if net-att 16 0)   (if sd-ok 32 0)
        (if log-on 64 0)     (if log-lte 128 0)  (if log-at-boot 256 0)
        (if sms-on 512 0)    (if guard-on 1024 0)
-       (if mqtt-on 2048 0)  (if (= mqtt-state 2) 4096 0)))
+       (if mqtt-on 2048 0)  (if (= mqtt-state 2) 4096 0)
+       (if log-binary 8192 0)))
 
 (defun send-status ()
     (send-data (str-merge
@@ -651,6 +654,7 @@
         (eeprom-store-i ee-rate    (to-i (* log-rate 100)))
         (eeprom-store-i ee-lte     (if log-lte 1 0))
         (eeprom-store-i ee-at-boot (if log-at-boot 1 0))
+        (eeprom-store-i ee-binary  (if log-binary 1 0))
         (eeprom-store-i ee-sms     (if sms-on 1 0))
         (eeprom-store-i ee-guard   (if guard-on 1 0))
         (eeprom-store-i ee-lock    (if lock-want 1 0))
@@ -671,6 +675,7 @@
             (setq log-rate    (/ (ee-get ee-rate 1000) 100.0))
             (setq log-lte     (= (ee-get ee-lte 1) 1))
             (setq log-at-boot (= (ee-get ee-at-boot 0) 1))
+            (setq log-binary  (= (ee-get ee-binary 0) 1))
             (setq sms-on      (= (ee-get ee-sms 0) 1))
             (setq guard-on    (= (ee-get ee-guard 0) 1))
             (setq lock-want   (= (ee-get ee-lock 0) 1))
@@ -696,6 +701,7 @@
         (setq log-rate (if (< r 1.0) 1.0 (if (> r 50.0) 50.0 r)))
         (setq log-lte (= l 1))
         (setq log-at-boot (= b 1))
+        (setq log-binary (= (rest-args 0) 1))
         (settings-save)
 })
 
@@ -1723,8 +1729,8 @@
 ;;; This uses the firmware's own log subsystem rather than writing CSV by
 ;;; hand: log-config-field declares each column, log-start opens the file,
 ;;; log-send-f32 pushes a row. The firmware writes /sdcard/log_can/log_NNN.csv
-;;; in VESC's native format, which VESC Tool's log analysis page reads
-;;; directly. Nothing here needs to know the file layout.
+;;; or .vesclog in VESC's native format, which VESC Tool's log analysis page
+;;; reads directly. Nothing here needs to know the file layout.
 ;;; ------------------------------------------------------------------
 
 (defun sd-mount () {
@@ -1798,7 +1804,11 @@
             false
             {
                 (log-configure)
-                (log-start log-id (length loglist) log-rate true false)
+                (var fields (length loglist))
+                ; Older firmware only accepts five arguments.
+                (if (or (not log-binary)
+                        (eq (first (trap (log-start log-id fields log-rate true false true))) 'exit-error))
+                    (log-start log-id fields log-rate true false))
                 (setq log-on true)
                 (setq log-thd-id (spawn 200 log-thd))
                 (send-status)

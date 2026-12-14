@@ -221,6 +221,7 @@ Stored on the device in EEPROM and reloaded at boot.
 |---|---|---|
 | Log rate | 10 Hz | Matches the stock vesc_pkg logger |
 | Log LTE columns | on | Adds `lte_rssi` and `lte_att` |
+| Efficient binary logs | off | Writes `.vesclog` on supported firmware. Older firmware writes CSV. |
 | Start logging automatically | off | Waits up to 60 s for a CAN node first |
 | SMS control | off | Needs an owner number set |
 | Owner number | unset | Member 0; numbers stored as three 5-digit EEPROM chunks |
