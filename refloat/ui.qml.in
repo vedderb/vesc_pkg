@@ -20,7 +20,6 @@ import Qt.labs.settings 1.0
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
-import QtQuick.Dialogs 1.3 as Dl
 import QtQuick.Window 2.2
 import QtGraphicalEffects 1.15
 
@@ -282,103 +281,84 @@ Item {
         target: VescIf
 
         property ConfigParams pkgConfig: VescIf.customConfig(0);
+        property bool loadReadPending: false
 
-        property bool updateDue: false
         signal update
 
-        property Connections pkgConns: Connections {
-            target: packageConfig.pkgConfig
+        property Connections commandsConns: Connections {
+            target: vescCommands
 
-            function onParamChangedDouble(src, name, newParam) {
-                packageConfig.pendingUpdate();
+            // isDefault means a read of the default config. VESC Tool versions
+            // without it can't tell those apart, there only the read requested
+            // with customConfigLoadDone counts.
+            function onCustomConfigRx(confId, data, isDefault) {
+                if (confId !== 0) {
+                    return;
+                }
+
+                var loadRead = packageConfig.loadReadPending;
+                packageConfig.loadReadPending = false;
+                // VESC Tool's handler deserializes the config after this one
+                if (isDefault === false || (isDefault === undefined && loadRead)) {
+                    Qt.callLater(packageConfig.update);
+                } else if (isDefault === true) {
+                    Qt.callLater(packageConfig.syncDefaultFlag);
+                }
             }
 
-            function onParamChangedInt(src, name, newParam) {
-                packageConfig.pendingUpdate();
-            }
-
-            function onParamChangedEnum(src, name, newParam) {
-                packageConfig.pendingUpdate();
-            }
-
-            function onParamChangedQString(src, name, newParam) {
-                packageConfig.pendingUpdate();
-            }
-
-            function onParamChangedBool(src, name, newParam) {
-                packageConfig.pendingUpdate();
-            }
-        }
-
-        // There is no reliable signal for when the whole config changes,
-        // instead, we hook onto property changes and run a timer for a short
-        // while before we fire off the actual update() signal
-        property Timer updateTimer: Timer {
-            id: updateTimer
-            interval: 100
-
-            onTriggered: {
-                packageConfig.fireDueUpdate();
+            // The board acknowledges every config write, from this UI as well
+            // as from the VESC Tool config pages
+            function onCustomConfigAckReceived(confId) {
+                if (confId === 0) {
+                    // QML handlers run before C++ ones, VESC Tool's stores the
+                    // written config as the reference
+                    Qt.callLater(packageConfig.configWritten);
+                }
             }
         }
 
-        property Timer dueTimer: Timer {
-            id: dueTimer
-            interval: 2000
-
-            onTriggered: {
-                packageConfig.fireDueUpdate();
-            }
-        }
-
-        function pendingUpdate() {
-            updateTimer.restart();
-        }
-
-        function armDueUpdate() {
-            updateDue = true;
-            dueTimer.restart();
-        }
-
-        function disarmDueUpdate() {
-            updateDue = false;
-            dueTimer.stop();
-        }
-
-        function fireDueUpdate() {
-            if (updateDue) {
-                updateDue = false;
-                update();
-            }
-        }
-
+        // The config values arrive later, with the read requested before this
         function onCustomConfigLoadDone() {
             pkgConfig = VescIf.customConfig(0);
+            loadReadPending = true;
+        }
 
-            // Config was just loaded and...
-            if (isDefault()) {
-                // ... it's default, fire a delayed update based on the config values changing
-                //
-                // Config being the default one here doesn't necessarily mean
-                // the actual package config has been reset, this sometimes
-                // triggers with the config being default at this point, but
-                // the config is updated later (and there is no signal sent on
-                // that event).
-                //
-                // We delay the actual check / update until a bit later when
-                // the actual data is loaded.
-                armDueUpdate();
-            } else {
-                // ... it's not default, trigger the update signal right away
-                update();
+        // The UI can be created after the config was read
+        Component.onCompleted: {
+            if (reference()) {
+                // the handlers may depend on other components completing
+                Qt.callLater(update);
             }
         }
 
-        // Called explicitly after the Write button in Refloat Cfg qml page is pressed
+        // The config as last read from or written to the board, null before
+        // that and on VESC Tool versions not tracking unwritten changes
+        function reference() {
+            return pkgConfig && pkgConfig.getReference ? pkgConfig.getReference() : null;
+        }
+
+        // The config to read values from, pkgConfig is a compat fallback for VESC Tool 7.00 and earlier
+        function boardConfig() {
+            return reference() || pkgConfig;
+        }
+
         function configWritten() {
-            disarmDueUpdate();
             unsetDefault();
+            // VESC Tool versions tracking unwritten changes would count the
+            // flag as one, its reference holds the config as it was written
+            var ref = reference();
+            if (ref) {
+                ref.updateParamBool("meta.is_default", false);
+            }
             update();
+        }
+
+        // Sync the is_default flag in the working copy with the reference to make it not show in the diff
+        function syncDefaultFlag() {
+            var ref = reference();
+            if (ref) {
+                pkgConfig.updateParamBool("meta.is_default", ref.getParamBool("meta.is_default"));
+            }
         }
 
         function checkConfig() {
@@ -386,18 +366,40 @@ Item {
             return !!pkgConfig;
         }
 
-        function writeConfig() {
+        // Writes the board's config with the changes, unwritten changes made
+        // elsewhere stay unwritten where VESC Tool tracks them
+        function writeConfig(changes) {
             if (!checkConfig()) return;
 
+            changes = changes || {};
+            var ref = reference();
+            var unwritten = [];
+            if (ref) {
+                for (let name of pkgConfig.getChangedParams()) {
+                    // the flag is cleared on write
+                    if (name !== "meta.is_default") {
+                        unwritten.push([name, pkgConfig.getParamCopy(name)]);
+                        pkgConfig.updateParamFromOther(name, ref.getParamCopy(name), null);
+                    }
+                }
+            }
+
+            for (let [name, value] of Object.entries(changes)) {
+                setParamValue(name, value);
+            }
             unsetDefault();
+            // update() follows from the write acknowledgement
             vescCommands.customConfigSet(0, pkgConfig);
-            update();
+
+            for (let [name, param] of unwritten) {
+                pkgConfig.updateParamFromOther(name, param, null);
+            }
         }
 
         function isDefault() {
             if (!checkConfig()) return null;
 
-            return pkgConfig.getParamBool("meta.is_default");
+            return boardConfig().getParamBool("meta.is_default");
         }
 
         // We unset the is_default flag on every config write. Once we write
@@ -410,25 +412,23 @@ Item {
         }
 
         function setDisabled(disabled) {
-            if (!checkConfig()) return;
-
-            pkgConfig.updateParamBool("disabled", disabled);
-            writeConfig();
+            writeConfig({"disabled": disabled});
         }
 
         function getParamValue(name) {
-            if (pkgConfig.isParamDouble(name)) {
-                return pkgConfig.getParamDouble(name);
-            } else if (pkgConfig.isParamInt(name)) {
-                return pkgConfig.getParamInt(name);
-            } else if (pkgConfig.isParamEnum(name)) {
-                return pkgConfig.getParamEnum(name);
-            } else if (pkgConfig.isParamBool(name)) {
-                return pkgConfig.getParamBool(name);
-            } else if (pkgConfig.isParamQString(name)) {
-                return pkgConfig.getParamQString(name);
-            } else if (pkgConfig.isParamBitfield(name)) {
-                return pkgConfig.getParamInt(name);
+            var config = boardConfig();
+            if (config.isParamDouble(name)) {
+                return config.getParamDouble(name);
+            } else if (config.isParamInt(name)) {
+                return config.getParamInt(name);
+            } else if (config.isParamEnum(name)) {
+                return config.getParamEnum(name);
+            } else if (config.isParamBool(name)) {
+                return config.getParamBool(name);
+            } else if (config.isParamQString(name)) {
+                return config.getParamQString(name);
+            } else if (config.isParamBitfield(name)) {
+                return config.getParamInt(name);
             }
 
             return null;
@@ -489,7 +489,7 @@ Item {
                 "tiltback_speed",
             ];
 
-            return !name.startsWith("haptic.") && !name.startsWith("hardware.") && !tuneBlacklist.includes(name);
+            return !name.startsWith("haptic.") && !name.startsWith("hardware.") && !name.startsWith("bms.") && !tuneBlacklist.includes(name);
         }
 
         function fetchConfig(tuneOnly) {
@@ -529,23 +529,34 @@ Item {
                 return;
             }
 
-            for (let [key, value] of Object.entries(config.settings)) {
-                if (pkgConfig.isParamDouble(key)) {
-                    pkgConfig.updateParamDouble(key, value);
-                } else if (pkgConfig.isParamInt(key)) {
-                    pkgConfig.updateParamInt(key, value);
-                } else if (pkgConfig.isParamBool(key)) {
-                    pkgConfig.updateParamBool(key, value);
-                } else if (pkgConfig.isParamEnum(key)) {
-                    pkgConfig.updateParamEnum(key, value);
-                } else if (pkgConfig.isParamQString(key)) {
-                    pkgConfig.updateParamString(key, value);
-                } else if (pkgConfig.isParamBitfield(key)) {
-                    pkgConfig.updateParamInt(key, value);
-                }
+            writeConfig(config.settings);
+        }
+
+        function clampParam(name, value) {
+            if (pkgConfig.isParamDouble(name)) {
+                return Math.min(Math.max(value, pkgConfig.getParamMinDouble(name)), pkgConfig.getParamMaxDouble(name));
+            } else if (pkgConfig.isParamInt(name)) {
+                return Math.min(Math.max(value, pkgConfig.getParamMinInt(name)), pkgConfig.getParamMaxInt(name));
             }
 
-            writeConfig();
+            return value;
+        }
+
+        function setParamValue(name, value) {
+            value = clampParam(name, value);
+            if (pkgConfig.isParamDouble(name)) {
+                pkgConfig.updateParamDouble(name, value);
+            } else if (pkgConfig.isParamInt(name)) {
+                pkgConfig.updateParamInt(name, value);
+            } else if (pkgConfig.isParamBool(name)) {
+                pkgConfig.updateParamBool(name, value);
+            } else if (pkgConfig.isParamEnum(name)) {
+                pkgConfig.updateParamEnum(name, value);
+            } else if (pkgConfig.isParamQString(name)) {
+                pkgConfig.updateParamString(name, value);
+            } else if (pkgConfig.isParamBitfield(name)) {
+                pkgConfig.updateParamInt(name, value);
+            }
         }
 
         function diffConfig(other) {
@@ -564,7 +575,7 @@ Item {
                             }
 
                             if (otherSettings.hasOwnProperty(paramName)) {
-                                var otherValue = otherSettings[paramName];
+                                var otherValue = clampParam(paramName, otherSettings[paramName]);
                                 if (value !== otherValue) {
                                     differs.push({
                                         "name": paramName,
@@ -585,16 +596,6 @@ Item {
                 "differs": differs,
                 "missing": Object.values(otherSettings),
                 "otherMissing": otherMissing,
-            }
-        }
-
-        // TODO don't do this...
-        function setInputTiltRemoteType(type) {
-            if (!checkConfig()) return;
-
-            if (pkgConfig.getParamEnum("inputtilt_remote_type", 0) != 1) {
-                pkgConfig.updateParamEnum("inputtilt_remote_type", 1);
-                writeConfig();
             }
         }
     }
@@ -1379,8 +1380,6 @@ Item {
 
             property var tuneArchive
             property var tuneArchiveDownloadDate
-
-            property var fullBackup
         }
 
         property var tunes: {
@@ -1469,7 +1468,7 @@ Item {
                     diff.push({
                         "name": name,
                         "oldValue": tune.settings[name],
-                        "newValue": roundParam(name, tune.settings[name] * ratio)
+                        "newValue": packageConfig.clampParam(name, roundParam(name, tune.settings[name] * ratio))
                     });
                 }
             }
@@ -1478,7 +1477,7 @@ Item {
                     diff.push({
                         "name": name,
                         "oldValue": tune.settings[name],
-                        "newValue": roundParam(name, tune.settings[name] / ratio)
+                        "newValue": packageConfig.clampParam(name, roundParam(name, tune.settings[name] / ratio))
                     });
                 }
             }
@@ -1496,33 +1495,10 @@ Item {
         function onUpdate() {
             triggerAutoRestore();
             // force recalculation of dependent variables
-            tunes = tunes;
+            tunes = Object.assign({}, tunes);
         }
 
-        property alias fullBackup: tuneStorage.fullBackup
-
-        function convertToOldFormat(tune) {
-            if (Array.isArray(tune.settings)) {
-                return tune;
-            }
-
-            var res = Object.assign({}, tune);
-            // underscore-prefixed members are transient and aren't stored
-            for (let key in res) {
-                if (key.startsWith("_")) {
-                    delete res[key];
-                }
-            }
-            res.settings = [];
-            for (let [name, value] of Object.entries(tune.settings)) {
-                res.settings.push({
-                    "name": name,
-                    "value": value,
-                    "type": packageConfig.getParamType(name)
-                });
-            }
-            return res;
-        }
+        property var fullBackup
 
         function convertFromOldFormat(tune) {
             if (!Array.isArray(tune.settings)) {
@@ -1613,17 +1589,38 @@ Item {
             return createTune("Full Backup", "", config);
         }
 
-        function loadBackup(name) {
-            var backup = tuneStorage.value(name);
-            if (!backup) {
+        // Converts a value read from tuneStorage to plain JS objects. Backups
+        // used to be stored as objects, which are read back as Qt wrappers on
+        // Qt 6, in which lists aren't arrays (Array.isArray() returns false).
+        function parseStored(value) {
+            if (typeof value === "string") {
+                return JSON.parse(value);
+            }
+            return JSON.parse(JSON.stringify(value));
+        }
+
+        // Loads a tune or a backup
+        function loadConfig(key) {
+            var config = tuneStorage.value(key);
+            if (!config) {
                 return null;
             }
 
-            return migrateTune(convertFromOldFormat(backup));
+            config = parseStored(config);
+            // dates come back as ISO strings, which Qt.formatDateTime() shows in UTC
+            config.date = new Date(config.date);
+            return migrateTune(convertFromOldFormat(config));
         }
 
-        function saveBackup(name, backup) {
-            tuneStorage.setValue(name, convertToOldFormat(backup));
+        function saveConfig(key, config) {
+            var stored = Object.assign({}, config);
+            // underscore-prefixed members are transient and aren't stored
+            for (let member in stored) {
+                if (member.startsWith("_")) {
+                    delete stored[member];
+                }
+            }
+            tuneStorage.setValue(key, JSON.stringify(stored));
         }
 
         function globalBackup() {
@@ -1631,11 +1628,12 @@ Item {
             if (!backup) {
                 return;
             }
+            saveConfig("fullBackup", backup);
             fullBackup = backup;
         }
 
         function globalRestore() {
-            var backup = loadBackup("fullBackup");
+            var backup = loadConfig("fullBackup");
             if (!backup) {
                 return;
             }
@@ -1647,12 +1645,12 @@ Item {
             if (!backup) {
                 return;
             }
-            saveBackup("backup_" + board.getId(), backup);
+            saveConfig("backup_" + board.getId(), backup);
             idBackupFinished(backup);
         }
 
         function idRestore() {
-            var backup = loadBackup("backup_" + board.getId());
+            var backup = loadConfig("backup_" + board.getId());
             if (!backup) {
                 return;
             }
@@ -1665,12 +1663,12 @@ Item {
                 return;
             }
 
-            saveBackup("auto_backup_" + board.getId(), backup);
+            saveConfig("auto_backup_" + board.getId(), backup);
             autoBackupFinished(backup);
         }
 
         function autoRestore() {
-            var backup = loadBackup("auto_backup_" + board.getId());
+            var backup = loadConfig("auto_backup_" + board.getId());
             if (!backup) {
                 return;
             }
@@ -1683,7 +1681,7 @@ Item {
             }
 
             if (packageConfig.isDefault()) {
-                var backup = loadBackup("auto_backup_" + board.getId());
+                var backup = loadConfig("auto_backup_" + board.getId());
                 if (!backup) {
                     print("Refloat: No automatic backup to restore.");
                 } else if (packageConfig.diffConfig(backup).differs.length === 0) {
@@ -1699,36 +1697,27 @@ Item {
         }
 
         function saveTune(slot, tune) {
-            var id = tuneId(slot);
-
             // settings migrated on load are recorded under the current package on save
             if (tune._migrated) {
                 updatePackageDataInTune(tune);
             }
 
-            tuneStorage.setValue(id, JSON.stringify(convertToOldFormat(tune)));
+            saveConfig(tuneId(slot), tune);
 
             tunes[slot] = tune;
-            // workaround needed so that the change is written through to the storage
-            tunes = tunes;
+            // assign a copy so that dependent bindings get updated
+            tunes = Object.assign({}, tunes);
         }
 
         function loadTune(slot) {
-            var tune = tuneStorage.value(tuneId(slot));
-            if (tune) {
-                if (typeof tune === "string") {
-                    tune = JSON.parse(tune);
-                }
-                return migrateTune(convertFromOldFormat(tune));
-            }
-            return null;
+            return loadConfig(tuneId(slot));
         }
 
         function eraseTune(slot) {
             tuneStorage.setValue(tuneId(slot), "");
             tunes[slot] = null;
-            // workaround needed so that the change is written through to the storage
-            tunes = tunes;
+            // assign a copy so that dependent bindings get updated
+            tunes = Object.assign({}, tunes);
         }
 
         function slotEmpty(slot) {
@@ -1742,11 +1731,7 @@ Item {
 
         function loadTuneArchive() {
             if (tuneStorage.tuneArchive) {
-                if (typeof tuneStorage.tuneArchive === "string") {
-                    return JSON.parse(tuneStorage.tuneArchive);
-                } else {
-                    return tuneStorage.tuneArchive;
-                }
+                return parseStored(tuneStorage.tuneArchive);
             }
             return null;
         }
@@ -1804,14 +1789,15 @@ Item {
         }
 
         Component.onCompleted: {
-            var idBackup = loadBackup("backup_" + board.getId());
+            var idBackup = loadConfig("backup_" + board.getId());
             if (idBackup) {
                 idBackupFinished(idBackup);
             }
-            var autoBackup = loadBackup("auto_backup_" + board.getId());
+            var autoBackup = loadConfig("auto_backup_" + board.getId());
             if (autoBackup) {
                 autoBackupFinished(autoBackup);
             }
+            fullBackup = loadConfig("fullBackup");
         }
     }
 
@@ -2831,7 +2817,9 @@ Item {
                 add(i);
             }
             if (mmChanged) {
-                minMaxes = mm;
+                // assign a copy, Qt 6.10+ doesn't emit a change signal when
+                // a var property is assigned the object it already holds
+                minMaxes = Object.assign({}, mm);
             }
 
             sampleNr = data.length;
@@ -3208,8 +3196,6 @@ Item {
         function init(ticksPerSec) {
             ticksPerSecond = ticksPerSec;
             reset();
-            // solves updating the plot (series) menu when the series in plotData have changed
-            plotData = plotData;
         }
 
         function reset() {
@@ -3574,7 +3560,7 @@ Item {
                         }
 
                         onMoved: {
-                            var cs = plot.plotData.customScaling;
+                            var cs = Object.assign({}, plot.plotData.customScaling);
                             cs[scalingPanel.seriesKey] = realValue;
                             plot.plotData.customScaling = cs;
                             plot.plotData.calculateRanges();
@@ -3590,7 +3576,7 @@ Item {
                         markerText: "A"
 
                         onClicked: {
-                            var cs = plot.plotData.customScaling;
+                            var cs = Object.assign({}, plot.plotData.customScaling);
                             if (checked) {
                                 delete cs[scalingPanel.seriesKey];
                             } else {
@@ -3611,15 +3597,15 @@ Item {
             property real initialX
             property real lastScale
 
-            onPinchStarted: {
+            onPinchStarted: (pinch) => {
                 initialPlotWindow = plotCanvas.window;
-                initialX = plotMouse.x(pinch.center);
+                initialX = plotMouse.plotX(pinch.center);
                 plotMover.grab();
             }
 
-            onPinchUpdated: {
-                plotMover.move(initialX - plotMouse.x(pinch.center), pinch.scale != lastScale);
-                plotMover.zoom(initialPlotWindow / pinch.scale, plotMouse.x(pinch.center));
+            onPinchUpdated: (pinch) => {
+                plotMover.move(initialX - plotMouse.plotX(pinch.center), pinch.scale != lastScale);
+                plotMover.zoom(initialPlotWindow / pinch.scale, plotMouse.plotX(pinch.center));
                 lastScale = pinch.scale;
             }
 
@@ -3642,12 +3628,12 @@ Item {
 
                 property real snap: 20
 
-                function x(obj) {
+                function plotX(obj) {
                     return obj.x - plotCanvas.padding;
                 }
 
                 function dist2d(event) {
-                    var dx = initialX - x(event);
+                    var dx = initialX - plotX(event);
                     var dy = initialY - event.y;
                     return Math.sqrt(dx * dx + dy * dy);
                 }
@@ -3661,18 +3647,18 @@ Item {
                     plotMover.flick();
                 }
 
-                onWheel: {
+                onWheel: (wheel) => {
                     if (!plotMover.grabbed) {
                         plotMover.grab();
                     }
 
-                    plotMover.zoomAnimated(Math.max(0.75, 1 + wheel.angleDelta.y / 120 * 0.25), x(wheel));
+                    plotMover.zoomAnimated(Math.max(0.75, 1 + wheel.angleDelta.y / 120 * 0.25), plotX(wheel));
                 }
 
-                onPressed: {
+                onPressed: (mouse) => {
                     hideMenu();
 
-                    initialX = x(mouse);
+                    initialX = plotX(mouse);
                     initialY = mouse.y;
 
                     var cursorPos = plotCanvas.getCursorPosIfCan();
@@ -3686,15 +3672,15 @@ Item {
                     plotMover.grab();
                 }
 
-                onPositionChanged: {
+                onPositionChanged: (mouse) => {
                     if (cancelAction) {
                         return;
                     }
 
-                    var d = initialX - x(mouse);
+                    var d = initialX - plotX(mouse);
                     if (holdCursor) {
                         if (moveCursor) {
-                            plotCanvas.spawnCursorCoord(x(mouse));
+                            plotCanvas.spawnCursorCoord(plotX(mouse));
                         } else {
                             var yd = initialY - mouse.y;
                             var dist = Math.sqrt(yd * yd + d * d);
@@ -3725,7 +3711,7 @@ Item {
                     release();
                 }
 
-                onPressAndHold: {
+                onPressAndHold: (mouse) => {
                     if (cancelAction) {
                         return;
                     }
@@ -3733,7 +3719,7 @@ Item {
                     if (!moving && (dist2d(mouse) < snap || !holdCursor)) {
                         holdCursor = true;
                         moveCursor = true;
-                        plotCanvas.spawnCursorCoord(x(mouse));
+                        plotCanvas.spawnCursorCoord(plotX(mouse));
                     }
                 }
             }
@@ -4727,21 +4713,6 @@ Item {
         }
     }
 
-    function locateButton(comp, name) {
-        for (var i = 0; i < comp.children.length; i++) {
-            var child = comp.children[i];
-            if (child.toString().startsWith("Button_QMLTYPE") && child.text === name) {
-                return child;
-            }
-            var res = locateButton(child, name);
-            if (res) {
-                return res;
-            }
-        }
-
-        return null;
-    }
-
     Timer {
         id: onStartupTimer
         interval: 10
@@ -4751,22 +4722,7 @@ Item {
         }
     }
 
-    property var customConfigWriteButton: null
-
     Component.onCompleted: {
-        if (typeof confCustomLoader !== typeof undefined) {
-            // There is no reliable "config updated" signal, we have to hook onto
-            // the VESC Tool custom config buttons (works for QML only, not
-            // for the desktop app config page).
-            print("Refloat: Hooking custom config Write button...");
-            customConfigWriteButton = locateButton(confCustomLoader.item, "Write");
-            if (customConfigWriteButton) {
-                customConfigWriteButton.clicked.connect(packageConfig.configWritten);
-            } else {
-                print("Refloat: Failed to locate Write button.");
-            }
-        }
-
         if (preferences.showWelcomeDialog) {
             welcomeDialog.show();
         }
@@ -4774,93 +4730,82 @@ Item {
         onStartupTimer.start();
     }
 
-    Component.onDestruction: {
-        if (typeof confCustomLoader !== typeof undefined) {
-            print("Refloat: Unhooking custom config Write button...");
-            if (customConfigWriteButton) {
-                customConfigWriteButton.clicked.disconnect(packageConfig.configWritten);
-            } else {
-                print("Refloat: Write button was not set.");
-            }
-        }
-    }
-
-    Dl.FileDialog {
-        id: jsonSaveDialog
-        title: "Choose a file to save"
-        nameFilters: ["JSON (*.json)"]
-        selectExisting: false
-
-        property string jsonData
-
-        function show(data) {
-            if (!Utility.requestFilePermission()) {
-                VescIf.emitMessageDialog(
-                            "File Permissions",
-                            "Unable to request file system permission.",
-                            false, false);
-                return;
-            }
-
-            jsonData = JSON.stringify(data, null, 4);
-            open();
-        }
-
-        onAccepted: {
-            var fUrl = fileUrl.toString();
-            if (!fUrl.toLowerCase().endsWith(".json")) {
-                fUrl += ".json";
-            }
-
-            var request = new XMLHttpRequest();
-            request.open("PUT", fUrl, false);
-            request.send(jsonData);
-
-            if (request.status === 0) {
-                VescIf.emitStatusMessage("File saved", true);
-            } else {
-                VescIf.emitStatusMessage("Save failed: %1".arg(request.status), false);
-            }
-        }
-    }
-
-    Dl.FileDialog {
-        id: jsonLoadDialog
-        title: "Choose a file to load"
-        nameFilters: ["JSON (*.json)"]
-        selectExisting: true
-
-        function show() {
-            if (!Utility.requestFilePermission()) {
-                VescIf.emitMessageDialog(
-                            "File Permissions",
-                            "Unable to request file system permission.",
-                            false, false);
-                return;
-            }
-
-            applyConfigDialog.open();
-            open();
-        }
-
-        onAccepted: {
-            var fUrl = fileUrl.toString();
-
-            var request = new XMLHttpRequest();
-            request.open("GET", fUrl, false);
-            request.send(null);
-
-            if (request.status === 200) {
-                applyConfigDialog.set(JSON.parse(request.responseText));
-            } else {
-                VescIf.emitStatusMessage("Opening file failed: %1".arg(request.status), false);
-            }
-        }
-
-        onRejected: {
-            applyConfigDialog.close();
-        }
-    }
+//    Dl.FileDialog {
+//        id: jsonSaveDialog
+//        title: "Choose a file to save"
+//        nameFilters: ["JSON (*.json)"]
+//        selectExisting: false
+//
+//        property string jsonData
+//
+//        function show(data) {
+//            if (!Utility.requestFilePermission()) {
+//                VescIf.emitMessageDialog(
+//                            "File Permissions",
+//                            "Unable to request file system permission.",
+//                            false, false);
+//                return;
+//            }
+//
+//            jsonData = JSON.stringify(data, null, 4);
+//            open();
+//        }
+//
+//        onAccepted: {
+//            var fUrl = fileUrl.toString();
+//            if (!fUrl.toLowerCase().endsWith(".json")) {
+//                fUrl += ".json";
+//            }
+//
+//            var request = new XMLHttpRequest();
+//            request.open("PUT", fUrl, false);
+//            request.send(jsonData);
+//
+//            if (request.status === 0) {
+//                VescIf.emitStatusMessage("File saved", true);
+//            } else {
+//                VescIf.emitStatusMessage("Save failed: %1".arg(request.status), false);
+//            }
+//        }
+//    }
+//
+//    Dl.FileDialog {
+//        id: jsonLoadDialog
+//        title: "Choose a file to load"
+//        nameFilters: ["JSON (*.json)"]
+//        selectExisting: true
+//
+//        function show() {
+//            if (!Utility.requestFilePermission()) {
+//                VescIf.emitMessageDialog(
+//                            "File Permissions",
+//                            "Unable to request file system permission.",
+//                            false, false);
+//                return;
+//            }
+//
+//            applyConfigDialog.open();
+//            open();
+//        }
+//
+//        onAccepted: {
+//            var fUrl = fileUrl.toString();
+//
+//            var request = new XMLHttpRequest();
+//            request.open("GET", fUrl, false);
+//            request.send(null);
+//
+//            if (request.status === 200) {
+//                applyConfigDialog.set(JSON.parse(request.responseText));
+//            } else {
+//                VescIf.emitStatusMessage("Opening file failed: %1".arg(request.status), false);
+//            }
+//        }
+//
+//        onRejected: {
+//            applyConfigDialog.close();
+//        }
+//    }
 
     BaseDialog {
         id: settingsDialog
@@ -5337,7 +5282,7 @@ Item {
 
     BaseDialog {
         id: newPackageVersionDialog
-        parent: ApplicationWindow.overlay
+        parent: Overlay.overlay
 
         title: "New Package Version"
         standardButtons: Dialog.Ok | Dialog.Abort
@@ -5355,12 +5300,16 @@ Item {
             persistentData.packageUpdateSnooze = Date.now();
         }
 
-        NText {
+        ColumnLayout {
             width: newPackageVersionDialog.availableWidth
-            font.pointSize: 12
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: TextEdit.WordWrap
-            text: "New {{PACKAGE_NAME}} package version available: %1\n\nIt's recommended you update it in the Package Store.\n\nYour package configuration will be migrated automatically, no extra steps needed unless mentioned in package description. Having a manual XML or Start Page \"Backup Configs\" backup is still recommended.".arg(newPackageVersionDialog.version)
+
+            NText {
+                Layout.fillWidth: true
+                font.pointSize: 12
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: TextEdit.WordWrap
+                text: "New {{PACKAGE_NAME}} package version available: %1\n\nIt's recommended you update it in the Package Store.\n\nYour package configuration will be migrated automatically, no extra steps needed unless mentioned in package description. Having a manual XML or Start Page \"Backup Configs\" backup is still recommended.".arg(newPackageVersionDialog.version)
+            }
         }
     }
 
@@ -5441,7 +5390,7 @@ Item {
                 Layout.fillWidth: true
 
                 visible: editTuneDialog.tune
-                text: "Last saved: %1".arg(Qt.formatDateTime(new Date(editTuneDialog.tuneAttr("date"))));
+                text: editTuneDialog.tune ? "Last saved: %1".arg(Qt.formatDateTime(editTuneDialog.tune.date)) : ""
             }
 
             RowLayout {
@@ -5512,7 +5461,7 @@ Item {
 
     BaseDialog {
         id: convertTuneDialog
-        parent: ApplicationWindow.overlay
+        parent: Overlay.overlay
 
         title: "Convert Tune"
         standardButtons: Dialog.Ok | Dialog.Cancel
@@ -5528,6 +5477,8 @@ Item {
 
         function show(tune, ratio, acceptAction) {
             convertTuneDialog.tune = tune;
+            // the tune may have been converted in place since last shown
+            convertTuneDialog.tuneChanged();
             convertTuneDialog.ratio = ratio;
             convertTuneDialog.acceptAction = acceptAction;
             open();
@@ -6177,7 +6128,7 @@ Item {
 
     BaseDialog {
         id: applyConfigDialog
-        parent: ApplicationWindow.overlay
+        parent: Overlay.overlay
 
         title: isTune ? "Apply Tune" : "Restore Config"
 
@@ -6187,7 +6138,7 @@ Item {
         property real convertRatio: 0
 
         property var name: config ? config.name : "(Unknown)"
-        property var date: config && config.date ? Qt.formatDateTime(new Date(config.date)) : ""
+        property var date: config && config.date ? Qt.formatDateTime(config.date) : ""
         property var pkg: config && config.package ? "%1 %2".arg(config.package.name).arg(config.package.version) : ""
         property var description: config && config.description ? config.description : ""
         property var diff: config ? packageConfig.diffConfig(config).differs : []
@@ -6203,8 +6154,14 @@ Item {
             convertRatio = tuneManager.torqueConstantRatio();
             applyConfigDiff.reset();
             applyConfigDiff.isTune = isTune;
-            if (!applyConfigDiff.isEmpty && !isTune) {
-                standardButton(Dialog.Apply).text = "Restore";
+            setButtonTexts();
+            open();
+        }
+
+        function setButtonTexts() {
+            var apply = standardButton(Dialog.Apply);
+            if (apply) {
+                apply.text = isTune ? "Apply" : "Restore";
             }
             if (automatic) {
                 // Roles are chosen for correct button ordering on Android:
@@ -6212,7 +6169,6 @@ Item {
                 standardButton(Dialog.Close).text = "Keep Defaults";
                 standardButton(Dialog.Discard).text = "Skip";
             }
-            open();
         }
 
         // workaround: the buttons sometimes wouldn't appear if declared via `standardButtons` only
@@ -6220,10 +6176,14 @@ Item {
             standardButtons: (applyConfigDiff.isEmpty ? 0 : Dialog.Apply)
                 | (applyConfigDialog.automatic ? Dialog.Discard : 0)
                 | Dialog.Close
+
+            onStandardButtonsChanged: applyConfigDialog.setButtonTexts()
         }
 
         function set(cfg) {
             config = cfg;
+            // cfg can be the same object modified in place
+            configChanged();
         }
 
         onApplied: {
@@ -7846,7 +7806,6 @@ Item {
 
                                     font.pixelSize: fontSizeSmall
                                     visible: preferences.showTuneDiffCount && tuneDiff > 0
-                                    horizontalAlignment: Text.AlignHRight
                                     text: tuneDiff
                                 }
                             }
