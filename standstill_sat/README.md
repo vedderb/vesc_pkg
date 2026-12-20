@@ -1,0 +1,145 @@
+# Standstill Saturation
+
+Measures the flux linkage map of the motor at standstill, the d and q axis flux at any combination of id and iq up to the full motor current, with saturation and cross saturation. From the map it shows how the motor saturates, where its maximum torque per amp (MTPA) angle is, and how far the inductance that the firmware observer uses is from the one that puts the observer angle on the rotor. Requires firmware 8.00 or later.
+
+The motor does not have to spin and needs no load motor, dyno or torque sensor. It must be free to turn a little, as the rotor is aligned with current before each run. The torque turns the rotor during each run, which is measured and corrected for, see below.
+
+* **Alignment:** current at a fixed angle turns the d axis of the rotor there and holds it. Each repeat aligns at another angle, which averages the slotting, cogging and differences between the phases. The current is ramped down only right before the triangles, so that cogging has no time to turn the rotor away.
+* **Current triangles:** the current controller ramps the current at a fixed angle in four triangles: positive, negative, negative and positive. Each ramp from zero to the peak takes the set ramp time. The integral of the current and its first moment are zero, so the torque leaves the rotor near where it started. The current steps every control cycle from the PWM callback.
+* **Angles:** the runs are at angles evenly from the q axis to the negative d axis. The positive triangles measure the quadrant of negative id and positive iq, and the negative ones the quadrant of positive id and negative iq, which mirrors to positive iq. That covers the half plane of positive iq, which by symmetry is the whole map.
+* **Flux from the voltage:** the flux linkage is the integral of v - R * i along the current and across it, every control cycle, which gives the flux against the current along the whole ramp without differentiating. The flux across the current is the cross saturation, such as the drop of the d axis flux with iq. The flux over the current is the apparent inductance, which is what the MTPA equations and the observer use.
+* **Error cancellation:** the flux is corrected by a line from zero at the start to the value at the end, where the current is back at zero, which removes constant offsets. The errors that are odd in the current, from the resistance and the dead time, cancel between the two triangles of each polarity. A timing error between the voltage and the current shifts rising and falling current in opposite directions, so the result is their mean.
+* **Motion correction:** when the rotor turns, the magnet flux adds psi_m * sin(angle) to the q axis flux and psi_m * (cos(angle) - 1) to the d axis flux. The rotor turns furthest during the middle two triangles, so the polarities differ. The library integrates the torque twice, from the measured current and flux, which gives the shape of the turn but not its scale, as the inertia is not known. On the q axis the true flux is odd in the current, so the scale is fitted to what the polarities differ by there and the correction applied to all angles.
+
+The angle is from the q axis towards negative id, so 0 is pure q axis current.
+
+## Usage
+
+Set the current to the highest current the motor will run at, and the d current to the negative d axis current that MTPA or field weakening needs at that current, which is about 0.5 to 0.7 of it. Each run stays within both. Negative d axis current works against the magnets, so stay within what the motor is rated for. With a d current of 0 only the q axis is measured, and the motion correction then has only the q axis too.
+
+Keep the ramps short. The rotor turns by an angle that grows with the square of the ramp time and falls with the inertia. The UI shows how far, from the fitted scale. In a simulation of the measurement the error after the correction was about 1 % at 6 degrees electrical, 4 % at 20 degrees and 10 % at 30 degrees, and a light rotor at high current can turn too far for any correction. Shorter ramps or less current help, as does a braked or loaded rotor. The ramps are made longer when the voltage cannot ramp the current at the configured inductance.
+
+During the measurement the sensor mode is set to sensorless and the direction inversion off in the active configuration, and set back at the end. HFI would add its pulses to the current, and the inversion mirrors the angles, which turns the flux across the current around. Neither matters at standstill.
+
+The current controller lags the ramp, with the time constant L / kp. The next run scales the current command until the peak reaches the set current, within the motor current limit. With a slow current controller, such as the time constant of 1 ms that the detection uses by default, and short ramps, the peaks stay below the set current, which the status shows. Before and after the triangles the current is left to settle for five time constants.
+
+## UI
+
+* **Start:** aligns the rotor and runs the triangles at each angle, repeated and averaged.
+* **Copy CSV:** copies all points, the information of each angle, the fitted model and the map on a grid to the clipboard.
+
+The plots:
+
+* **Flux Q:** the q axis flux against iq at a few levels of negative id, next to the line from Lq in the configuration. The measured points at id = 0 show both polarities. Saturation shows as the distance from the dashed line, cross saturation as the distance between the lines.
+* **Flux D:** the change of the d axis flux from the magnet flux against id at a few levels of iq, next to the line from Ld in the configuration.
+* **Inductance:** the apparent q axis inductance, psi_q / iq, against iq at the levels of id, and the apparent d axis inductance on the d axis for both polarities, next to Lq and Ld in the configuration.
+* **MTPA Angle:** the angle of the highest torque at each current from the map, next to the firmware MTPA. The torque is 1.5 * pole pairs * (psi_d * iq - psi_q * id) with psi_d from the flux linkage in the configuration plus the measured change. The search reaches positive id too, where a saturated Lq has fallen below Ld. Angles at the edge of the measured range are marked, as the maximum may be beyond it, and are left out of the torque losses.
+* **Observer:** along the currents that the firmware MTPA commands, the inductance that puts the observer angle on the rotor d axis, psi_q / iq, next to the one the firmware observer uses from the configuration, with the saliency and the saturation compensation by the current, and the one of the fitted model. The note gives the largest angle error of the firmware observer and of the model that follow from the map. The part of the saturation compensation that follows the observed flux linkage is not included.
+* **Model:** the apparent inductances of the map next to those of the fitted model, dashed, see below. The MTPA Angle plot also shows the angle that the firmware MTPA formula settles at with the model.
+
+Between the angles the map is interpolated along the measured rays, linearly in the current and with a cubic spline across the angle. It only reaches the currents that each angle measured.
+
+## Model
+
+A model of the map with three saturation currents, as a candidate for the motor configuration, to compensate the observer and to calculate MTPA in the firmware. Both need only Lq, the apparent q axis inductance psi_q / iq, and psi_d: with Lq as the inductance the observer angle is on the rotor d axis and its flux linkage is psi_d - Lq * id, and the torque is 1.5 * pole pairs * iq * (psi_d - Lq * id). The model is
+
+```
+Lq    = Lq0 / (1 + |iq| / Iq + id / Ix)
+Ld    = Ld0 / (1 + id / Id)
+psi_q = Lq * iq
+psi_d = psi_m + Ld * id - psi_q * (psi_q + Lq0 * iq) / (4 * Lq0 * Ix)
+```
+
+* **Iq:** the saturation of the q axis. Lq halves at |iq| = Iq.
+* **Id:** the saturation of the d axis around the magnet flux. Positive id saturates and negative id relieves it.
+* **Ix:** the cross saturation. Negative id raises Lq, and as the flux is reciprocal, d psi_d / d iq = d psi_q / d id, the same parameter sets the drop of psi_d with iq. The exact integral of that has a log; the last term is within 4 % of it until Lq has halved.
+
+Each current is 0 when off. The denominators are limited to 0.5, as beyond the measured currents they can reach zero. In the firmware the model takes two divisions and about 15 multiplications for each control cycle.
+
+MTPA needs no table. The firmware MTPA formula, id = (lambda - sqrt(lambda^2 + 8 * (Lq - Ld)^2 * i^2)) / (4 * (Lq - Ld)), already runs from the measured current every control cycle. Given Lq - Ld of the model at the measured id and iq, with the configured flux linkage, that is a fixed point iteration, and each step leaves a fraction of the error that saturation keeps well below one, so it settles within a few cycles. The formula is the maximum of a motor without saturation, so the current where it settles is not the maximum torque of the model, but as the torque is flat around the maximum the loss is small: below 0.1 % on test models where Lq halves. Near Lq = Ld the formula divides by almost zero, so there it takes its limit, id = -(Lq - Ld) * i^2 / lambda. When Lq has saturated below Ld that gives positive id, which is then correct. The package shows the angle where the formula settles, and the torque it loses on the map.
+
+The fit is by least squares, without iteration: 1 / Lq is linear in 1 / Lq0, 1 / (Lq0 * Iq) and 1 / (Lq0 * Ix), and with the cross term 1 / Ld in 1 / Ld0 and 1 / (Ld0 * Id). Weights turn the residuals of the inverse inductances into residuals of the flux, and the lowest currents are left out. Lq0 and Ld0 are fitted too, and shown next to the configuration. Ix is also fitted to the drop of psi_d alone, and the two values should agree; when they differ a lot the model or the measurement does not hold.
+
+The summary under the status gives the parameters, the largest errors of the model at the measured points, and what matters for the firmware: how much torque the firmware MTPA formula with Lq - Ld of the model loses on the map, and the observer angle error with the inductance of the model along that MTPA path.
+
+## Native Library
+
+The native library in sat_lib provides these extensions, which main.lisp uses.
+
+#### ext-sat-start
+
+```clj
+(ext-sat-start current current-d optAngles optRampMs optAlignCurrent optRepeats optSettleMs)
+```
+
+Starts a measurement in the background and returns t, or nil if one is running already or the firmware is too old. current is the largest current and current-d the largest d axis current in A. optAngles is the number of angles from the q axis to the negative d axis, 1 to 10 (default 7), optRampMs the time of each ramp in milliseconds (default 1), optAlignCurrent the current that aligns the rotor (default a quarter of the larger current), optRepeats the number of runs at each angle (default 5) and optSettleMs the time for the current to settle at zero before and after the triangles (default 2).
+
+#### ext-sat-stop
+
+```clj
+(ext-sat-stop)
+```
+
+Stops a running measurement and releases the motor.
+
+#### ext-sat-state
+
+```clj
+(ext-sat-state)
+```
+
+Returns (state . runs), where runs is the number of runs done so far. The states are:
+
+| State | Meaning |
+|---|---|
+| 0 | Idle |
+| 1 | Starting |
+| 2 | Running |
+| 3 | Done |
+| -1 | Stopped |
+| -2 | Fault |
+| -3 | Timed out waiting for the control loop |
+| -4 | Firmware too old |
+| -5 | The resistance takes all of the voltage at the current |
+
+#### ext-sat-result
+
+```clj
+(ext-sat-result angle-index polarity bin)
+```
+
+Returns the point of one of 16 bins of the current at one angle, with polarity 0 for positive and 1 for negative current, as the list
+
+```clj
+(id iq psi-d psi-q n)
+```
+
+Where id and iq are the mean currents in A and psi-d and psi-q the flux linkages in Wb, in the frame of the rotor and corrected for the motion. psi-d is the change of the d axis flux from the magnet flux. n is the number of runs that measured the bin. Returns nil for bins that no run measured with both rising and falling current.
+
+#### ext-sat-dir
+
+```clj
+(ext-sat-dir angle-index)
+```
+
+Returns the list
+
+```clj
+(angle target peak ramp drift-par drift-perp duty motion)
+```
+
+Where angle is in degrees from the q axis towards negative id, target the peak current that the angle aims for and peak the one of the last run in A, ramp the time of each ramp in seconds, drift-par and drift-perp the largest flux along and across the current at the end of a run in Wb before the correction, duty the highest modulation, and motion the largest turn of the rotor in electrical degrees, from the fitted scale. Values of duty close to the maximum duty cycle mean that the ramps reached the voltage limit.
+
+#### ext-sat-info
+
+```clj
+(ext-sat-info)
+```
+
+Returns the list
+
+```clj
+(dt settle angles)
+```
+
+Where dt is the control loop period and settle the time the current is left to settle, both in seconds, and angles the number of angles.

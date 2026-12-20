@@ -1,0 +1,1016 @@
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+import QtQuick.Layouts 1.15
+
+import Vedder.vesc.commands 1.0
+import Vedder.vesc.configparams 1.0
+import Vedder.vesc.utility 1.0
+
+Item {
+    id: container
+    anchors.fill: parent
+    anchors.margins: 10
+
+    property Commands mCommands: VescIf.commands()
+    property ConfigParams mMcConf: VescIf.mcConfig()
+    property var points: []
+    property var dirs: []
+    property var info: null
+    property var fit: null
+    property bool running: false
+    property bool failed: false
+    property var plotColors: ["#4fc3f7", "#81c784", "#ffb74d", "#e57373", "#ba68c8", "#fff176", "#4db6ac", "#f06292"]
+    property string textColor: Utility.getAppHexColor("lightText")
+
+    // Shows its tip on hover and on press, as there is no hover on touch screens
+    component Label: Text {
+        property string tip
+        color: textColor
+        MouseArea { id: tipArea; anchors.fill: parent; hoverEnabled: true }
+        ToolTip.visible: tipArea.containsMouse || tipArea.pressed
+        ToolTip.text: tip
+        ToolTip.delay: 300
+    }
+
+    // Shows the tip of its label on hover as well
+    component Param: SpinBox {
+        property Label label
+        Layout.fillWidth: true
+        editable: true
+        // Off by default on some platforms
+        hoverEnabled: true
+        ToolTip.visible: hovered
+        ToolTip.text: label.tip
+        ToolTip.delay: 300
+    }
+
+    Component.onCompleted: {
+        current.value = Math.round(mMcConf.getParamDouble("l_current_max") * 0.8)
+        currentD.value = Math.round(current.value * 0.7)
+        alignCurrent.value = Math.max(1, Math.round(current.value * 0.25))
+    }
+
+    // The d axis current levels of the plots, as fractions of the largest that was measured
+    property var levels: [0, 0.25, 0.5, 0.75]
+
+    // Scrolls when there is no room for the plot, such as in portrait on a phone
+    ScrollView {
+        id: scroll
+        anchors.fill: parent
+        contentWidth: availableWidth
+
+        ColumnLayout {
+            width: scroll.availableWidth
+
+            GridLayout {
+                Layout.fillWidth: true
+                columns: container.width > 700 ? 4 : 2
+
+                Label { id: lbl1; text: "Current (A)"; tip: "Peak current of the triangles, at most the motor current limit. The controller, the motor and the supply must deliver it for a few milliseconds." }
+                Param { label: lbl1; id: current; from: 1; to: 1000; value: 50 }
+                Label { id: lbl2; text: "D Current (A)"; tip: "Largest d axis current, in both directions. The map, and the MTPA angle, only reach the negative d axis current that was measured. Negative d axis current works against the magnets, so stay within what the motor is rated for. 0 measures only the q axis." }
+                Param { label: lbl2; id: currentD; from: 0; to: 1000; value: 30 }
+                Label { id: lbl6; text: "Angles"; tip: "Current angles from the q axis to the negative d axis, evenly spaced. Each is also measured in the opposite direction, which gives the positive d axis side of the map. More angles resolve the map better and take longer." }
+                Param { label: lbl6; id: angles; from: 2; to: 10; value: 7 }
+                Label { id: lbl3; text: "Ramp (ms)"; tip: "Time of each ramp from zero to the peak current. The torque turns the rotor by the square of this time. That is corrected for, but less well the more it turns, so keep it short. It is made longer when the voltage cannot ramp the current that fast, and a slow current controller keeps the peak below the target." }
+                Param {
+                    label: lbl3; id: rampMs; from: 2; to: 100; value: 10
+                    textFromValue: function(v) { return (v / 10).toFixed(1) }
+                    valueFromText: function(t) { return Math.round(parseFloat(t) * 10) }
+                }
+                Label { id: lbl4; text: "Align Current (A)"; tip: "Current that turns the d axis of the rotor to a known angle before each run. High enough to overcome friction and cogging." }
+                Param { label: lbl4; id: alignCurrent; from: 1; to: 1000; value: 10 }
+                Label { id: lbl5; text: "Repeats"; tip: "Runs at each angle that are averaged, each with the rotor at another position. One run takes about half a second, most of it aligning the rotor." }
+                Param { label: lbl5; id: repeats; from: 1; to: 50; value: 5 }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+
+                Button {
+                    Layout.fillWidth: true
+                    text: "Start"
+                    enabled: !running
+                    onClicked: start()
+                }
+
+                Button {
+                    Layout.fillWidth: true
+                    text: "Stop"
+                    onClicked: sendCode("(stop)")
+                }
+
+                Button {
+                    Layout.fillWidth: true
+                    text: "Copy CSV"
+                    enabled: points.length > 0
+                    onClicked: {
+                        clip.text = csv()
+                        clip.selectAll()
+                        clip.copy()
+                    }
+                }
+            }
+
+            Text {
+                id: status
+                Layout.fillWidth: true
+                color: textColor
+                wrapMode: Text.WordWrap
+                text: "The rotor is aligned with current and then pulsed with current triangles at angles from the q axis to the negative d axis, at standstill. " +
+                      "It must be free to turn a little for the alignment, and can be loaded or braked."
+            }
+
+            Text {
+                id: fitInfo
+                Layout.fillWidth: true
+                visible: text !== ""
+                color: textColor
+                wrapMode: Text.WordWrap
+            }
+
+            TabBar {
+                id: tabs
+                Layout.fillWidth: true
+                TabButton { text: "Flux Q" }
+                TabButton { text: "Flux D" }
+                TabButton { text: "Inductance" }
+                TabButton { text: "MTPA Angle" }
+                TabButton { text: "Observer" }
+                TabButton { text: "Model" }
+                onCurrentIndexChanged: plot.requestPaint()
+            }
+
+            Canvas {
+                id: plot
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.max(300, scroll.availableHeight - y)
+                onWidthChanged: requestPaint()
+                onHeightChanged: requestPaint()
+
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.reset()
+                    var p = plotData(tabs.currentIndex)
+                    drawPlot(ctx, width, height, p.series, p.xLabel, p.yLabel, p.note, p.fromZero)
+                }
+            }
+        }
+    }
+
+    TextEdit { id: clip; visible: false }
+
+    function sendCode(str) {
+        mCommands.sendCustomAppData(str + "\0")
+    }
+
+    function start() {
+        points = []
+        dirs = []
+        info = null
+        fit = null
+        fitInfo.text = ""
+        running = true
+        failed = false
+        plot.requestPaint()
+        sendCode("(start " + current.value + " " + currentD.value + " " + angles.value + " " +
+                 (rampMs.value / 10).toFixed(1) + " " + alignCurrent.value + " " + repeats.value + ")")
+    }
+
+    // The machine parameters in the configuration, for the model lines
+    function motor() {
+        var l = mMcConf.getParamDouble("foc_motor_l")
+        var dl = mMcConf.getParamDouble("foc_motor_ld_lq_diff")
+        return {
+            lambda: mMcConf.getParamDouble("foc_motor_flux_linkage"),
+            l: l,
+            ld: l - 0.5 * dl,
+            lq: l + 0.5 * dl,
+            dl: dl,
+            pp: mMcConf.getParamInt("si_motor_poles") / 2
+        }
+    }
+
+    // The angle in degrees that the firmware MTPA uses at current i, from the q axis
+    function formulaAngle(i) {
+        var m = motor()
+        if (mMcConf.getParamEnum("foc_mtpa_mode") === 0 || m.dl === 0 || i <= 0) {
+            return 0
+        }
+        return idToAngle(mtpaFormula(m.lambda, m.dl, i), i)
+    }
+
+    // The d axis current of the firmware MTPA formula at current i, with dl = Lq - Ld. Near dl = 0 it divides
+    // by almost zero, so there it takes its limit.
+    function mtpaFormula(lambda, dl, i) {
+        if (Math.abs(dl) < 1e-9) {
+            return -dl * i * i / lambda
+        }
+        return (lambda - Math.sqrt(lambda * lambda + 8 * dl * dl * i * i)) / (4 * dl)
+    }
+
+    // The angle in degrees from the q axis towards negative id of the d axis current id at current i
+    function idToAngle(id, i) {
+        return Math.asin(Math.max(-1, Math.min(1, -id / i))) * 180 / Math.PI
+    }
+
+    // The inductance that the firmware observer uses at id and iq: the saturation compensation by the
+    // current, without the part that follows the observed flux linkage, and then the saliency
+    function firmwareL(m, id, iq) {
+        var l = m.l
+        var mode = mMcConf.getParamEnum("foc_sat_comp_mode")
+        if (mode === 1 || mode === 3) {
+            l -= l * Math.sqrt(id * id + iq * iq) * mMcConf.getParamDouble("foc_sat_comp") / mMcConf.getParamDouble("l_current_max")
+        }
+        if (m.dl !== 0 && (Math.abs(id) > 0.1 || Math.abs(iq) > 0.1)) {
+            l = l - m.dl / 2 + m.dl * iq * iq / (id * id + iq * iq)
+        }
+        return l
+    }
+
+    function branch(dir, pol) {
+        return points.filter(function(p) { return p.dir === dir && p.pol === pol }).sort(function(a, b) { return a.bin - b.bin })
+    }
+
+    // Index of the measured angle closest to a, or -1
+    function dirAt(a) {
+        for (var j = 0; j < dirs.length; j++) {
+            if (dirs[j] && Math.abs(dirs[j].angle - a) < 0.01) {
+                return j
+            }
+        }
+        return -1
+    }
+
+    function avg(list, key) {
+        return list.reduce(function(s, x) { return s + x[key] }, 0) / list.length
+    }
+
+    /*
+     * The measured rays of the map in the half plane of positive iq, sorted by their angle from the q axis
+     * towards negative id. Each holds the change of the d axis flux and the q axis flux against the current.
+     * The negative polarity is mirrored to positive iq, which turns the sign of the q axis flux and keeps the
+     * d axis flux, and on the q axis both polarities are averaged.
+     */
+    function buildRays() {
+        var byAngle = {}
+        points.forEach(function(p) {
+            var dir = dirs[p.dir]
+            if (!dir) {
+                return
+            }
+            var a = p.pol === 0 ? dir.angle : -dir.angle
+            var key = a.toFixed(2)
+            if (!byAngle[key]) {
+                byAngle[key] = {angle: a, bins: {}}
+            }
+            var bins = byAngle[key].bins
+            if (!bins[p.bin]) {
+                bins[p.bin] = []
+            }
+            bins[p.bin].push({r: Math.sqrt(p.id * p.id + p.iq * p.iq), psiD: p.psiD, psiQ: p.pol === 0 ? p.psiQ : -p.psiQ})
+        })
+
+        var rays = []
+        Object.keys(byAngle).forEach(function(key) {
+            var e = byAngle[key]
+            var pts = [{r: 0, psiD: 0, psiQ: 0}]
+            Object.keys(e.bins).map(Number).sort(function(a, b) { return a - b }).forEach(function(b) {
+                var l = e.bins[b]
+                pts.push({r: avg(l, "r"), psiD: avg(l, "psiD"), psiQ: avg(l, "psiQ")})
+            })
+            rays.push({angle: e.angle, pts: pts})
+        })
+        return rays.sort(function(a, b) { return a.angle - b.angle })
+    }
+
+    // [psi-d, psi-q] on a ray at current r, linear between the bins, or null beyond the measured current
+    function rayAt(ray, r) {
+        var pts = ray.pts
+        for (var k = 1; k < pts.length; k++) {
+            if (r <= pts[k].r) {
+                var span = pts[k].r - pts[k - 1].r
+                var f = span > 0 ? (r - pts[k - 1].r) / span : 1
+                return [pts[k - 1].psiD + f * (pts[k].psiD - pts[k - 1].psiD),
+                        pts[k - 1].psiQ + f * (pts[k].psiQ - pts[k - 1].psiQ)]
+            }
+        }
+        return null
+    }
+
+    /*
+     * [psi-d, psi-q] at id and iq, with psi-d the change from the magnet flux, or null outside of the
+     * measured map. Linear along each ray and Catmull-Rom between the rays, which are evenly spaced.
+     */
+    function mapAt(rays, id, iq) {
+        if (iq < 0) {
+            var m = mapAt(rays, id, -iq)
+            return m ? [m[0], -m[1]] : null
+        }
+
+        var r = Math.sqrt(id * id + iq * iq)
+        if (r < 1e-9) {
+            return [0, 0]
+        }
+
+        var a = Math.atan2(-id, iq) * 180 / Math.PI
+        var n = rays.length
+        if (n === 0) {
+            return null
+        }
+        if (n === 1 || a <= rays[0].angle || a >= rays[n - 1].angle) {
+            var end = Math.abs(a - rays[0].angle) < 1e-6 ? rays[0] : (Math.abs(a - rays[n - 1].angle) < 1e-6 ? rays[n - 1] : null)
+            return end ? rayAt(end, r) : null
+        }
+
+        var k = 0
+        while (k < n - 2 && a > rays[k + 1].angle) {
+            k++
+        }
+        var p1 = rayAt(rays[k], r)
+        var p2 = rayAt(rays[k + 1], r)
+        if (!p1 || !p2) {
+            return null
+        }
+        var p0 = k > 0 ? rayAt(rays[k - 1], r) : null
+        var p3 = k + 2 < n ? rayAt(rays[k + 2], r) : null
+        // At the ends, and where a neighbour does not reach this current, the line is extended
+        if (!p0) {
+            p0 = [2 * p1[0] - p2[0], 2 * p1[1] - p2[1]]
+        }
+        if (!p3) {
+            p3 = [2 * p2[0] - p1[0], 2 * p2[1] - p1[1]]
+        }
+
+        var t = (a - rays[k].angle) / (rays[k + 1].angle - rays[k].angle)
+        var res = []
+        for (var c = 0; c < 2; c++) {
+            res.push(0.5 * (2 * p1[c] + (p2[c] - p0[c]) * t + (2 * p0[c] - 5 * p1[c] + 4 * p2[c] - p3[c]) * t * t +
+                            (3 * p1[c] - p0[c] - 3 * p2[c] + p3[c]) * t * t * t))
+        }
+        return res
+    }
+
+    // The largest current and the largest d axis current that were measured
+    function extent() {
+        var iMax = 0, dMax = 0
+        points.forEach(function(p) {
+            iMax = Math.max(iMax, Math.sqrt(p.id * p.id + p.iq * p.iq))
+            dMax = Math.max(dMax, Math.abs(p.id))
+        })
+        return {iMax: iMax, dMax: dMax}
+    }
+
+    // Torque from the map at current i and angle a from the q axis towards negative id, with cross saturation
+    function torqueAt(rays, m, i, a) {
+        var id = -i * Math.sin(a * Math.PI / 180)
+        var iq = i * Math.cos(a * Math.PI / 180)
+        var p = mapAt(rays, id, iq)
+        if (!p) {
+            return NaN
+        }
+        return 1.5 * m.pp * ((m.lambda + p[0]) * iq - p[1] * id)
+    }
+
+    // The angle of the highest torque at current i, within the angles where the map reaches that current
+    // Saturation can move the maximum to positive id, where Lq has saturated below Ld, so the search starts
+    // there.
+    function bestAngle(rays, m, i) {
+        var best = {angle: NaN, torque: -Infinity, limited: false}
+        var last = NaN
+        for (var a = -30; a <= 90; a += 0.25) {
+            var t = torqueAt(rays, m, i, a)
+            if (!isFinite(t)) {
+                if (isFinite(last)) {
+                    break
+                }
+                continue
+            }
+            last = a
+            if (t > best.torque) {
+                best = {angle: a, torque: t, limited: false}
+            }
+        }
+        // At the end of the measured d axis range the maximum may be beyond it
+        best.limited = best.angle === last && last < 90
+        return best
+    }
+
+    /*
+     * The saturation model with three currents, for the firmware: 1 / Lq grows linearly with |iq| and id,
+     * 1 / Ld with id, and the drop of the d axis flux with iq follows from the cross term of Lq, as the
+     * flux is reciprocal: d psi-d / d iq = d psi-q / d id. The exact integral of that has a log, and the
+     * mean of psi-q^2 and psi-q * Lq0 * iq is within 4 % of it until Lq has halved. f holds Lq0, Ld0 and
+     * the inverses of the currents, which are 0 when off. The denominators are limited, as beyond the
+     * measured currents they can reach zero.
+     */
+    function lqAt(f, id, iq) {
+        return f.lq0 / Math.max(1 + Math.abs(iq) * f.iqInv + id * f.ixInv, 0.5)
+    }
+
+    function ldAt(f, id) {
+        return f.ld0 / Math.max(1 + id * f.idInv, 0.5)
+    }
+
+    function crossD(f, psiQ, iq) {
+        return -psiQ * (psiQ + f.lq0 * iq) * f.ixInv / (4 * f.lq0)
+    }
+
+    // [psi-d, psi-q] of the model, with psi-d the change from the magnet flux
+    function modelAt(f, id, iq) {
+        var psiQ = lqAt(f, id, iq) * iq
+        return [ldAt(f, id) * id + crossD(f, psiQ, iq), psiQ]
+    }
+
+    // Solves a x = b by Gaussian elimination with pivoting, or null when singular
+    function solve(a, b) {
+        var n = b.length
+        for (var c = 0; c < n; c++) {
+            var piv = c
+            for (var r = c + 1; r < n; r++) {
+                if (Math.abs(a[r][c]) > Math.abs(a[piv][c])) {
+                    piv = r
+                }
+            }
+            if (!(Math.abs(a[piv][c]) > 1e-9 * Math.abs(a[0][0]))) {
+                return null
+            }
+            var tr = a[c]; a[c] = a[piv]; a[piv] = tr
+            var tb = b[c]; b[c] = b[piv]; b[piv] = tb
+            for (r = c + 1; r < n; r++) {
+                var g = a[r][c] / a[c][c]
+                for (var k = c; k < n; k++) {
+                    a[r][k] -= g * a[c][k]
+                }
+                b[r] -= g * b[c]
+            }
+        }
+        var x = []
+        for (c = n - 1; c >= 0; c--) {
+            var sum = b[c]
+            for (k = c + 1; k < n; k++) {
+                sum -= a[c][k] * x[k]
+            }
+            x[c] = sum / a[c][c]
+        }
+        return x
+    }
+
+    // Weighted least squares of y on the columns x, from rows of {x, y, w}
+    function wls(rows) {
+        var n = rows[0].x.length
+        var a = [], b = []
+        for (var i = 0; i < n; i++) {
+            a.push([])
+            for (var j = 0; j < n; j++) {
+                a[i].push(0)
+            }
+            b.push(0)
+        }
+        rows.forEach(function(r) {
+            for (var i = 0; i < n; i++) {
+                b[i] += r.w * r.x[i] * r.y
+                for (var j = 0; j < n; j++) {
+                    a[i][j] += r.w * r.x[i] * r.x[j]
+                }
+            }
+        })
+        return solve(a, b)
+    }
+
+    /*
+     * Fits the model to the measured points, the negative polarity mirrored to positive iq. On the q axis
+     * 1 / Lq is linear in Lq0, Iq and Ix, and on the d axis, with the cross term from that Ix, 1 / Ld in Ld0
+     * and Id. The weights turn the residuals of the inverse inductances into residuals of the flux. The
+     * lowest currents are left out, as the flux over the current is noisy there. Ix is also fitted to the
+     * drop of the d axis flux alone, which by reciprocity should agree.
+     */
+    function fitModel() {
+        var ext = extent()
+        var m = motor()
+        var s = ext.iMax
+        if (!(s > 0)) {
+            return null
+        }
+
+        var pts = points.filter(function(p) { return Math.sqrt(p.id * p.id + p.iq * p.iq) > 0.1 * s })
+            .map(function(p) { return p.iq < 0 ? {id: p.id, iq: -p.iq, psiD: p.psiD, psiQ: -p.psiQ} : p })
+        var useD = ext.dMax > 0.05 * s
+
+        var rows = []
+        pts.forEach(function(p) {
+            if (p.iq > 0.1 * s && p.psiQ > 0) {
+                rows.push({x: useD ? [1, p.iq / s, p.id / s] : [1, p.iq / s], y: p.iq / p.psiQ,
+                              w: Math.pow(p.psiQ * p.psiQ / p.iq, 2)})
+            }
+        })
+        var cq = rows.length > 3 ? wls(rows) : null
+        if (!cq || !(cq[0] > 0)) {
+            return null
+        }
+        var f = {lq0: 1 / cq[0], iqInv: cq[1] / cq[0] / s, ixInv: useD ? cq[2] / cq[0] / s : 0,
+                 ld0: m.ld, idInv: 0, ixInvD: NaN, useD: useD}
+
+        if (useD) {
+            rows = []
+            pts.forEach(function(p) {
+                if (Math.abs(p.id) > 0.1 * ext.dMax) {
+                    var r = p.psiD - crossD(f, p.psiQ, p.iq)
+                    if (r * p.id > 0) {
+                        rows.push({x: [1, p.id / s], y: p.id / r, w: Math.pow(r * r / p.id, 2)})
+                    }
+                }
+            })
+            var cd = rows.length > 2 ? wls(rows) : null
+            if (cd && cd[0] > 0) {
+                f.ld0 = 1 / cd[0]
+                f.idInv = cd[1] / cd[0] / s
+            }
+
+            var num = 0, den = 0
+            pts.forEach(function(p) {
+                if (p.iq > 0.1 * s) {
+                    var g = -p.psiQ * (p.psiQ + f.lq0 * p.iq) / (4 * f.lq0)
+                    var r2 = p.psiD - ldAt(f, p.id) * p.id
+                    num += r2 * g
+                    den += g * g
+                }
+            })
+            f.ixInvD = den > 0 ? num / den : NaN
+        }
+
+        // The largest errors of the model at the points, against the largest flux change
+        var errQ = 0, errD = 0, ref = 0
+        pts.forEach(function(p) {
+            var mp = modelAt(f, p.id, p.iq)
+            errQ = Math.max(errQ, Math.abs(mp[1] - p.psiQ))
+            errD = Math.max(errD, Math.abs(mp[0] - p.psiD))
+            ref = Math.max(ref, Math.sqrt(p.psiD * p.psiD + p.psiQ * p.psiQ))
+        })
+        f.errQ = ref > 0 ? errQ / ref : NaN
+        f.errD = ref > 0 ? errD / ref : NaN
+
+        // How the model does on the map, as the firmware would use it: the torque that the MTPA formula with the
+        // model loses, and the observer angle error with its inductance, along that MTPA path
+        var rays = buildRays()
+        f.loss = NaN
+        f.lossAt = 0
+        f.err = NaN
+        f.errAt = 0
+        for (var n = 2; n <= 20; n++) {
+            var i = ext.iMax * n / 20
+            var a = modelMtpaAngle(f, m, i)
+            var best = bestAngle(rays, m, i)
+            var t = torqueAt(rays, m, i, a)
+            if (isFinite(best.angle) && !best.limited && isFinite(t)) {
+                var loss = Math.max(0, 1 - t / best.torque)
+                if (!(loss <= f.loss)) {
+                    f.loss = loss
+                    f.lossAt = i
+                }
+            }
+            var id = -i * Math.sin(a * Math.PI / 180), iq = i * Math.cos(a * Math.PI / 180)
+            var p = mapAt(rays, id, iq)
+            if (p) {
+                var l = lqAt(f, id, iq)
+                var err = Math.abs(Math.atan2(p[1] - l * iq, m.lambda + p[0] - l * id)) * 180 / Math.PI
+                if (!(err <= f.err)) {
+                    f.err = err
+                    f.errAt = i
+                }
+            }
+        }
+        return f
+    }
+
+    /*
+     * The MTPA angle that the firmware would run at current i with the model: its MTPA formula, with Lq - Ld
+     * of the model at the measured currents, every control cycle. That settles where the formula gives the
+     * current it was evaluated at, which is iterated to here. It is not the maximum of the torque of the
+     * model, as the formula is the maximum of a motor without saturation, but close to it in torque, as the
+     * torque is flat around the maximum. Each step leaves a fraction of the error that saturation keeps well
+     * below one.
+     */
+    function modelMtpaAngle(f, m, i) {
+        var id = 0
+        for (var k = 0; k < 50; k++) {
+            var iq = Math.sqrt(Math.max(i * i - id * id, 0))
+            var next = mtpaFormula(m.lambda, lqAt(f, id, iq) - ldAt(f, id), i)
+            var done = Math.abs(next - id) < 1e-4 * i
+            id = next
+            if (done) {
+                break
+            }
+        }
+        return idToAngle(id, i)
+    }
+
+    // A saturation current from its inverse, as the firmware parameter would hold it
+    function satCurrent(inv) {
+        return !isFinite(inv) ? "unknown" : (Math.abs(inv) < 1e-9 ? "off" : (1 / inv).toFixed(0) + " A")
+    }
+
+    function fitText(f) {
+        if (!f) {
+            return points.length > 0 ? "The model could not be fitted to these points." : ""
+        }
+        var m = motor()
+        var s = "Model: Lq0 " + (f.lq0 * 1e6).toFixed(1) + " µH (config " + (m.lq * 1e6).toFixed(1) + "), Iq " + satCurrent(f.iqInv)
+        if (f.useD) {
+            s += ", Ix " + satCurrent(f.ixInv) + " (from the drop of ψd alone " + satCurrent(f.ixInvD) + ")" +
+                    ", Ld0 " + (f.ld0 * 1e6).toFixed(1) + " µH (config " + (m.ld * 1e6).toFixed(1) + "), Id " + satCurrent(f.idInv)
+        } else {
+            s += ", the d axis was not measured"
+        }
+        s += ". Largest error of the model " + (f.errQ * 100).toFixed(1) + " % on ψq and " + (f.errD * 100).toFixed(1) +
+                " % on ψd, of the largest flux change."
+        if (isFinite(f.loss)) {
+            s += " With Lq - Ld of the model in the firmware MTPA formula, every control cycle, the torque is up to " +
+                    (f.loss * 100).toFixed(1) + " % below the best of the map, at " + f.lossAt.toFixed(0) + " A."
+        }
+        if (isFinite(f.err)) {
+            s += " With its inductance in the observer, along that path, the observer angle is off by up to " + f.err.toFixed(1) +
+                    "°, at " + f.errAt.toFixed(0) + " A."
+        }
+        return s
+    }
+
+    function setStatus(str) {
+        var s = str
+        var meas = dirs.filter(function(d) { return d && d.target > 0 })
+        if (info && meas.length > 0) {
+            var maxDuty = mMcConf.getParamDouble("l_max_duty")
+            var reach = meas.map(function(d) { return d.peak / d.target })
+            s += ". Control loop " + (1e-3 / info.dt).toFixed(1) + " kHz, settling " + (info.settle * 1e3).toFixed(1) + " ms" +
+                    ", ramp " + (Math.max.apply(null, meas.map(function(d) { return d.ramp })) * 1e3).toFixed(2) + " ms" +
+                    ", peaks " + (Math.min.apply(null, reach) * 100).toFixed(0) + " to " + (Math.max.apply(null, reach) * 100).toFixed(0) + " % of the targets"
+            // The rotor turns with the torque during each run. That is corrected for, from how much the two
+            // polarities differ on the q axis, but less well the more it turns.
+            var motion = Math.max.apply(null, meas.map(function(d) { return d.motion }))
+            s += ", the rotor turned up to " + motion.toFixed(1) + "° electrical"
+            if (motion > 20) {
+                s += ", which is too far for the correction to be accurate, use shorter ramps or less current"
+            }
+            if (Math.max.apply(null, meas.map(function(d) { return d.duty })) > 0.97 * maxDuty) {
+                s += ". The ramps reached the voltage limit, make them longer"
+            }
+        }
+        status.text = s
+    }
+
+    // Points along a line through the map: x from x0 to x1, and id and iq from x
+    function mapLine(rays, x0, x1, comp, f) {
+        var res = []
+        for (var n = 0; n <= 40; n++) {
+            var x = x0 + (x1 - x0) * n / 40
+            var c = f(x)
+            var p = mapAt(rays, c[0], c[1])
+            if (p) {
+                res.push([x, comp(p, c[0], c[1])])
+            }
+        }
+        return res
+    }
+
+    function plotData(tab) {
+        var series = []
+        var m = motor()
+        var rays = buildRays()
+        var ext = extent()
+        var jq = dirAt(0), jd = dirAt(90)
+
+        if (tab === 0) {
+            var qPts = branch(jq, 1).reverse().concat(branch(jq, 0)).map(function(p) { return [p.iq, p.psiQ] })
+            series.push({name: "id = 0 A", color: plotColors[0], line: true, dots: true, pts: qPts})
+            for (var k = 1; k < levels.length; k++) {
+                var idL = -levels[k] * ext.dMax
+                series.push({name: "id = " + idL.toFixed(0) + " A", color: plotColors[k], line: true,
+                                pts: mapLine(rays, 0, ext.iMax, function(p) { return p[1] }, function(x) { return [idL, x] })})
+            }
+            series.push({name: "Lq·iq (config)", color: textColor, line: true, dash: true, pts: [[-ext.iMax, -m.lq * ext.iMax], [ext.iMax, m.lq * ext.iMax]]})
+            return {series: series, xLabel: "iq (A)", yLabel: "ψq (Wb)", fromZero: false,
+                note: "Saturation shows as the distance from the dashed line, cross saturation as the distance between the lines"}
+        }
+
+        if (tab === 1) {
+            var dPts = branch(jd, 0).reverse().concat(branch(jd, 1)).map(function(p) { return [p.id, p.psiD] })
+            series.push({name: "iq = 0 A", color: plotColors[0], line: true, dots: true, pts: dPts})
+            for (k = 1; k < levels.length; k++) {
+                var iqL = levels[k] * ext.iMax
+                series.push({name: "iq = " + iqL.toFixed(0) + " A", color: plotColors[k], line: true,
+                                pts: mapLine(rays, -ext.dMax, ext.dMax, function(p) { return p[0] }, function(x) { return [x, iqL] })})
+            }
+            series.push({name: "Ld·id (config)", color: textColor, line: true, dash: true, pts: [[-ext.dMax, -m.ld * ext.dMax], [ext.dMax, m.ld * ext.dMax]]})
+            return {series: series, xLabel: "id (A)", yLabel: "ψd - λ (Wb)", fromZero: false,
+                note: "Change of the d axis flux from the magnet flux. Negative id works against the magnets"}
+        }
+
+        if (tab === 2) {
+            // The lowest currents are left out, as the flux over the current is noisy there
+            for (k = 0; k < levels.length; k++) {
+                var idK = -levels[k] * ext.dMax
+                series.push({name: "Lq, id = " + idK.toFixed(0) + " A", color: plotColors[k], line: true,
+                                pts: mapLine(rays, 0.1 * ext.iMax, ext.iMax, function(p, id, iq) { return p[1] / iq * 1e6 },
+                                             function(x) { return [idK, x] })})
+            }
+            var ldNames = ["Ld, negative id", "Ld, positive id"]
+            for (var pol = 0; pol < 2; pol++) {
+                var b = branch(jd, pol).filter(function(p) { return Math.abs(p.id) > 0.1 * ext.dMax })
+                if (b.length > 0) {
+                    series.push({name: ldNames[pol], color: plotColors[4 + pol], line: true, dots: true,
+                                    pts: b.map(function(p) { return [Math.abs(p.id), p.psiD / p.id * 1e6] })})
+                }
+            }
+            series.push({name: "Lq (config)", color: plotColors[0], line: true, dash: true, pts: [[0, m.lq * 1e6], [ext.iMax, m.lq * 1e6]]})
+            series.push({name: "Ld (config)", color: plotColors[4], line: true, dash: true, pts: [[0, m.ld * 1e6], [ext.iMax, m.ld * 1e6]]})
+            return {series: series, xLabel: "Current (A)", yLabel: "Flux / current (µH)", fromZero: true,
+                note: "The apparent inductances, ψq / iq against iq and ψd change / id on the d axis"}
+        }
+
+        var note = ""
+        if (tab === 3) {
+            var meas = [], lim = [], form = [], top = null
+            for (var n = 1; n <= 20; n++) {
+                var i = ext.iMax * n / 20
+                var best = bestAngle(rays, m, i)
+                if (isFinite(best.angle)) {
+                    (best.limited ? lim : meas).push([i, best.angle])
+                    if (!best.limited) {
+                        top = {i: i, torque: best.torque}
+                    }
+                }
+                form.push([i, formulaAngle(i)])
+            }
+            // The torque that the firmware angle loses at the highest current where the maximum is within the map.
+            // The angles reach different currents, so the largest current that was measured is often not covered.
+            if (top) {
+                var tFw = torqueAt(rays, m, top.i, formulaAngle(top.i))
+                note = isFinite(tFw) ?
+                            "At " + top.i.toFixed(0) + " A the firmware angle gives " + ((1 - tFw / top.torque) * 100).toFixed(1) + " % less torque" :
+                            "The firmware angle at " + top.i.toFixed(0) + " A needs more d axis current than was measured"
+            }
+            series.push({name: "From the map", color: plotColors[0], line: true, dots: true, pts: meas})
+            series.push({name: "At the edge of the map", color: plotColors[3], dots: true, pts: lim})
+            series.push({name: "Firmware MTPA", color: plotColors[2], line: true, dash: true, pts: form})
+            if (fit) {
+                var mod = []
+                for (n = 1; n <= 20; n++) {
+                    mod.push([ext.iMax * n / 20, modelMtpaAngle(fit, m, ext.iMax * n / 20)])
+                }
+                series.push({name: "Formula, model L", color: plotColors[4], line: true, pts: mod})
+            }
+            return {series: series, xLabel: "Current (A)", yLabel: "MTPA angle (°)", fromZero: true, note: note}
+        }
+
+        if (tab === 5) {
+            if (fit) {
+                // The model is drawn dashed in the colour of the map line, over the currents the map covers
+                for (k = 0; k < levels.length; k++) {
+                    var idM = -levels[k] * ext.dMax
+                    var mapPts = mapLine(rays, 0.1 * ext.iMax, ext.iMax, function(p, id, iq) { return p[1] / iq * 1e6 },
+                                         function(x) { return [idM, x] })
+                    series.push({name: "Lq, id = " + idM.toFixed(0) + " A", color: plotColors[k], line: true, pts: mapPts})
+                    series.push({color: plotColors[k], line: true, dash: true,
+                                    pts: mapPts.map(function(q) { return [q[0], lqAt(fit, idM, q[0]) * 1e6] })})
+                    if (!fit.useD) {
+                        break
+                    }
+                }
+                var names = ["Ld, negative id", "Ld, positive id"]
+                for (var pl = 0; pl < 2; pl++) {
+                    var bd = branch(jd, pl).filter(function(p) { return Math.abs(p.id) > 0.1 * ext.dMax })
+                    if (bd.length > 0) {
+                        series.push({name: names[pl], color: plotColors[4 + pl], dots: true,
+                                        pts: bd.map(function(p) { return [Math.abs(p.id), p.psiD / p.id * 1e6] })})
+                        series.push({color: plotColors[4 + pl], line: true, dash: true,
+                                        pts: bd.map(function(p) { return [Math.abs(p.id), ldAt(fit, p.id) * 1e6] })})
+                    }
+                }
+                series.push({name: "Model, dashed", color: textColor, pts: []})
+            }
+            return {series: series, xLabel: "Current (A)", yLabel: "Flux / current (µH)", fromZero: true,
+                note: fit ? "The apparent inductances of the map and of the fitted model" : ""}
+        }
+
+        // The inductance that puts the observer angle on the rotor d axis is ψq / iq, along the currents
+        // that the firmware MTPA commands. The error is the angle of ψ - L·i from the d axis with the
+        // inductance of the firmware.
+        var need = [], fw = [], mod2 = [], errMax = 0, errAt = 0, errMod = 0
+        for (n = 2; n <= 20; n++) {
+            i = ext.iMax * n / 20
+            var a = formulaAngle(i) * Math.PI / 180
+            var id = -i * Math.sin(a), iq = i * Math.cos(a)
+            var p = mapAt(rays, id, iq)
+            if (!p) {
+                continue
+            }
+            var lFw = firmwareL(m, id, iq)
+            need.push([i, p[1] / iq * 1e6])
+            fw.push([i, lFw * 1e6])
+            if (fit) {
+                var lMod = lqAt(fit, id, iq)
+                mod2.push([i, lMod * 1e6])
+                errMod = Math.max(errMod, Math.abs(Math.atan2(p[1] - lMod * iq, m.lambda + p[0] - lMod * id)) * 180 / Math.PI)
+            }
+            var err = Math.abs(Math.atan2(p[1] - lFw * iq, m.lambda + p[0] - lFw * id)) * 180 / Math.PI
+            if (err > errMax) {
+                errMax = err
+                errAt = i
+            }
+        }
+        series.push({name: "Needed, ψq / iq", color: plotColors[0], line: true, dots: true, pts: need})
+        series.push({name: "Firmware", color: plotColors[2], line: true, dash: true, pts: fw})
+        if (fit) {
+            series.push({name: "Model", color: plotColors[4], line: true, pts: mod2})
+        }
+        if (need.length > 0) {
+            note = "The firmware observer angle is off by up to " + errMax.toFixed(1) + "° at " + errAt.toFixed(0) + " A" +
+                    (fit ? ", with the model " + errMod.toFixed(1) + "°" : "")
+            var mode = mMcConf.getParamEnum("foc_sat_comp_mode")
+            if (mode === 2 || mode === 3) {
+                note += ", without the part of the saturation compensation that follows the observed flux"
+            }
+        }
+        return {series: series, xLabel: "Current on the firmware MTPA path (A)", yLabel: "Observer inductance (µH)", fromZero: true, note: note}
+    }
+
+    function niceStep(range) {
+        var s = Math.pow(10, Math.floor(Math.log(range / 5) / Math.LN10))
+        var r = range / 5 / s
+        return s * (r < 1.5 ? 1 : r < 3.5 ? 2 : 5)
+    }
+
+    function drawPlot(ctx, w, h, series, xLabel, yLabel, note, fromZero) {
+        var x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity
+        series.forEach(function(s) {
+            (s.pts || []).forEach(function(p) {
+                if (isFinite(p[0]) && isFinite(p[1])) {
+                    x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0])
+                    y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1])
+                }
+            })
+        })
+
+        ctx.fillStyle = textColor
+        ctx.strokeStyle = textColor
+        ctx.font = "12px sans-serif"
+
+        if (!isFinite(x0)) {
+            ctx.fillText(running ? "Waiting for data..." : "No data", w / 2 - 40, h / 2)
+            return
+        }
+
+        if (fromZero) {
+            y0 = Math.min(y0, 0)
+        }
+        if (x1 - x0 < 1e-9) { x0 -= 1; x1 += 1 }
+        if (y1 - y0 < 1e-9) { y1 += 1 }
+        var xs = niceStep(x1 - x0), ys = niceStep(y1 - y0)
+        x0 = Math.floor(x0 / xs) * xs; x1 = Math.ceil(x1 / xs) * xs
+        y0 = Math.floor(y0 / ys) * ys; y1 = Math.ceil(y1 / ys) * ys
+
+        var l = 75, r = 10, t = 10, b = 50
+        var px = function(x) { return l + (x - x0) / (x1 - x0) * (w - l - r) }
+        var py = function(y) { return h - b - (y - y0) / (y1 - y0) * (h - t - b) }
+
+        // Grid and tick labels
+        ctx.globalAlpha = 0.2
+        ctx.beginPath()
+        for (var x = x0; x <= x1 + xs / 2; x += xs) { ctx.moveTo(px(x), t); ctx.lineTo(px(x), h - b) }
+        for (var y = y0; y <= y1 + ys / 2; y += ys) { ctx.moveTo(l, py(y)); ctx.lineTo(w - r, py(y)) }
+        ctx.stroke()
+        ctx.globalAlpha = 1
+        var dec = function(s) { return Math.max(0, -Math.floor(Math.log(s) / Math.LN10)) }
+        ctx.textAlign = "center"
+        for (x = x0; x <= x1 + xs / 2; x += xs) { ctx.fillText(x.toFixed(dec(xs)), px(x), h - b + 15) }
+        ctx.fillText(xLabel, l + (w - l - r) / 2, h - b + 32)
+        ctx.textAlign = "right"
+        for (y = y0; y <= y1 + ys / 2; y += ys) { ctx.fillText(y.toFixed(dec(ys)), l - 5, py(y) + 4) }
+        ctx.textAlign = "left"
+        ctx.fillText(note, l, h - 4)
+        ctx.save()
+        ctx.textAlign = "center"
+        ctx.translate(14, t + (h - t - b) / 2)
+        ctx.rotate(-Math.PI / 2)
+        ctx.fillText(yLabel, 0, 0)
+        ctx.restore()
+
+        // Series
+        ctx.lineWidth = 2
+        series.forEach(function(s) {
+            ctx.strokeStyle = s.color
+            ctx.fillStyle = s.color
+            ctx.setLineDash(s.dash ? [6, 4] : [])
+            var pts = s.pts.filter(function(p) { return isFinite(p[0]) && isFinite(p[1]) })
+            if (s.line && pts.length > 1) {
+                ctx.beginPath()
+                ctx.moveTo(px(pts[0][0]), py(pts[0][1]))
+                for (var i = 1; i < pts.length; i++) {
+                    ctx.lineTo(px(pts[i][0]), py(pts[i][1]))
+                }
+                ctx.stroke()
+            }
+            if (s.dots) {
+                pts.forEach(function(p) {
+                    ctx.beginPath()
+                    ctx.arc(px(p[0]), py(p[1]), 3, 0, 2 * Math.PI)
+                    ctx.fill()
+                })
+            }
+        })
+        ctx.setLineDash([])
+
+        // Legend
+        var named = series.filter(function(s) { return s.name })
+        ctx.globalAlpha = 0.7
+        ctx.fillStyle = "#202020"
+        ctx.fillRect(w - r - 178, t + 2, 176, named.length * 16 + 6)
+        ctx.globalAlpha = 1
+        var ly = t + 14
+        series.forEach(function(s) {
+            if (s.name) {
+                ctx.fillStyle = s.color
+                ctx.fillRect(w - r - 170, ly - 8, 12, 8)
+                ctx.fillStyle = textColor
+                ctx.fillText(s.name, w - r - 152, ly)
+                ly += 16
+            }
+        })
+    }
+
+    function csv() {
+        var res = "angle,polarity,bin,id,iq,psi_d,psi_q,runs\n"
+        points.forEach(function(p) {
+            res += [dirs[p.dir] ? dirs[p.dir].angle : "", p.pol === 0 ? "pos" : "neg", p.bin, p.id, p.iq, p.psiD, p.psiQ, p.n].join(",") + "\n"
+        })
+
+        res += "\nangle,target,peak,ramp,drift_par,drift_perp,duty,motion\n"
+        dirs.forEach(function(d) {
+            if (d) {
+                res += [d.angle, d.target, d.peak, d.ramp, d.driftPar, d.driftPerp, d.duty, d.motion].join(",") + "\n"
+            }
+        })
+
+        if (info) {
+            res += "\ndt," + info.dt + "\nsettle," + info.settle + "\n"
+        }
+
+        // The fitted model, with the saturation currents in A and 0 when off
+        if (fit) {
+            var inv = function(x) { return Math.abs(x) < 1e-9 ? 0 : 1 / x }
+            res += "\nlq0," + fit.lq0 + "\nld0," + fit.ld0 + "\niq_sat," + inv(fit.iqInv) + "\nid_sat," + inv(fit.idInv) +
+                    "\nix," + inv(fit.ixInv) + "\nix_from_psi_d," + inv(fit.ixInvD) + "\nerr_psi_q," + fit.errQ + "\nerr_psi_d," + fit.errD +
+                    "\nmtpa_loss," + fit.loss + "\nobserver_err_deg," + fit.err + "\n"
+        }
+
+        // The map on a grid, with psi_d the change from the magnet flux, empty outside of the measured range
+        var rays = buildRays()
+        var ext = extent()
+        res += "\nid,iq,psi_d,psi_q\n"
+        for (var a = -10; a <= 10; a++) {
+            for (var b = 0; b <= 10; b++) {
+                var id = ext.dMax * a / 10, iq = ext.iMax * b / 10
+                var p = mapAt(rays, id, iq)
+                res += [id, iq, p ? p[0] : "", p ? p[1] : ""].join(",") + "\n"
+            }
+        }
+        return res
+    }
+
+    property var errors: ({"-1": "Stopped", "-2": "Stopped by a fault", "-3": "Timed out waiting for the control loop",
+                           "-4": "The firmware is too old", "-5": "The resistance takes all of the voltage at this current"})
+
+    Connections {
+        target: mCommands
+
+        function onCustomAppDataReceived(data) {
+            // Strings from LispBM end with a null
+            var str = data.toString().replace(/\0/g, "")
+            var v = str.split(" ").slice(1).map(parseFloat)
+
+            if (str.startsWith("pt ")) {
+                points = points.filter(function(p) { return p.dir !== v[0] || p.pol !== v[1] || p.bin !== v[2] })
+                        .concat([{dir: v[0], pol: v[1], bin: v[2], id: v[3], iq: v[4], psiD: v[5], psiQ: v[6], n: v[7]}])
+            } else if (str.startsWith("dir ")) {
+                var d = dirs.slice()
+                d[v[0]] = {angle: v[1], target: v[2], peak: v[3], ramp: v[4], driftPar: v[5], driftPerp: v[6], duty: v[7], motion: v[8]}
+                dirs = d
+            } else if (str.startsWith("info ")) {
+                info = {dt: v[0], settle: v[1], nDirs: v[2]}
+            } else if (str.startsWith("run ")) {
+                setStatus("Run " + Math.min(v[0] + 1, v[1]) + " of " + v[1])
+            } else if (str.startsWith("err ")) {
+                setStatus(errors[v[0].toString()] || ("Error " + v[0]))
+                failed = true
+            } else if (str === "done") {
+                running = false
+                if (!failed) {
+                    setStatus("Done, " + points.length + " points")
+                }
+                fit = fitModel()
+                fitInfo.text = fitText(fit)
+                plot.requestPaint()
+            }
+        }
+    }
+}
