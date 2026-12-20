@@ -126,6 +126,17 @@ Item {
 
                 Button {
                     Layout.fillWidth: true
+                    text: "Reload"
+                    enabled: !running
+                    onClicked: mCommands.getMcconf()
+                    hoverEnabled: true
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Reads the motor configuration from the controller again, for the table, the fit and the plots"
+                    ToolTip.delay: 300
+                }
+
+                Button {
+                    Layout.fillWidth: true
                     text: "Copy CSV"
                     enabled: points.length > 0
                     onClicked: {
@@ -165,14 +176,23 @@ Item {
             TabBar {
                 id: tabs
                 Layout.fillWidth: true
-                TabButton { text: "Flux Q" }
-                TabButton { text: "Flux D" }
-                TabButton { text: "Inductance" }
-                TabButton { text: "MTPA Angle" }
-                TabButton { text: "Observer" }
-                TabButton { text: "Model" }
-                TabButton { text: "Incremental" }
+                // The ComboBox below takes its place where the tabs do not fit, such as in portrait on a phone,
+                // where the bar would scroll with half of the tabs out of sight
+                visible: contentWidth <= scroll.availableWidth
+                property var names: ["Flux Q", "Flux D", "Inductance", "MTPA Angle", "Observer", "Observer Error", "Model", "Incremental"]
+                Repeater {
+                    model: tabs.names
+                    TabButton { text: modelData }
+                }
                 onCurrentIndexChanged: plot.requestPaint()
+            }
+
+            ComboBox {
+                Layout.fillWidth: true
+                visible: !tabs.visible
+                model: tabs.names
+                currentIndex: tabs.currentIndex
+                onActivated: function(index) { tabs.currentIndex = index }
             }
 
             Canvas {
@@ -334,12 +354,14 @@ Item {
     // model when it is configured, or else the one between Ld and Lq with the angle of the current
     function firmwareL(m, id, iq) {
         var cm = configModel(satObserver)
-        if (cm) {
-            return lqAt(cm, id, iq)
-        }
-        var l = m.l
-        if (m.dl !== 0 && (Math.abs(id) > 0.1 || Math.abs(iq) > 0.1)) {
-            l = l - m.dl / 2 + m.dl * iq * iq / (id * id + iq * iq)
+        return cm ? lqAt(cm, id, iq) : angleL(m.l, m.dl, id, iq)
+    }
+
+    // The inductance between Ld and Lq with the angle of the current, which the observer uses without the
+    // saturation model, from the motor inductance l and Lq - Ld
+    function angleL(l, dl, id, iq) {
+        if (dl !== 0 && (Math.abs(id) > 0.1 || Math.abs(iq) > 0.1)) {
+            l = l - dl / 2 + dl * iq * iq / (id * id + iq * iq)
         }
         return l
     }
@@ -1374,7 +1396,7 @@ Item {
             return {series: series, xLabel: "Current (A)", yLabel: "MTPA angle (°)", fromZero: true, note: note}
         }
 
-        if (tab === 5) {
+        if (tab === 6) {
             if (fit) {
                 // The model is drawn dashed in the colour of the map line, over the currents the map covers
                 for (k = 0; k < levels.length; k++) {
@@ -1404,7 +1426,7 @@ Item {
                 note: fit ? "The apparent inductances of the map and of the fitted model" : ""}
         }
 
-        if (tab === 6) {
+        if (tab === 7) {
             // The incremental inductances along the firmware MTPA path, of the map and of the fitted model, and
             // the bandwidth of the current controllers that follows with the configuration
             var path = incPath(rays, ext, formulaAngle)
@@ -1435,7 +1457,12 @@ Item {
         // The inductance that puts the observer angle on the rotor d axis is ψq / iq, along the currents
         // that the firmware MTPA commands. The error is the angle of ψ - L·i from the d axis with the
         // inductance of the firmware.
-        var need = [], fw = [], mod2 = [], errMax = 0, errAt = 0, errMod = 0
+        var need = [], fw = [], mod2 = [], errNo = [], errWith = [], errMax = 0, errAt = 0, errMod = 0
+        // Without the model from Lq0 and Ld0 of the fit, which apply writes, so that only the model differs
+        var l0 = fit ? {l: (fit.lq0 + fit.ld0) / 2, dl: fit.lq0 - fit.ld0} : m
+        var angleErr = function(p, l, id, iq) {
+            return Math.atan2(p[1] - l * iq, m.lambda + p[0] - l * id) * 180 / Math.PI
+        }
         for (n = 2; n <= 20; n++) {
             i = ext.iMax * n / 20
             var a = formulaAngle(i) * Math.PI / 180
@@ -1447,17 +1474,33 @@ Item {
             var lFw = firmwareL(m, id, iq)
             need.push([i, p[1] / iq * 1e6])
             fw.push([i, lFw * 1e6])
+            errNo.push([i, angleErr(p, angleL(l0.l, l0.dl, id, iq), id, iq)])
             if (fit) {
                 var lMod = lqAt(fit, id, iq)
                 mod2.push([i, lMod * 1e6])
-                errMod = Math.max(errMod, Math.abs(Math.atan2(p[1] - lMod * iq, m.lambda + p[0] - lMod * id)) * 180 / Math.PI)
+                errWith.push([i, angleErr(p, lMod, id, iq)])
+                errMod = Math.max(errMod, Math.abs(errWith[errWith.length - 1][1]))
             }
-            var err = Math.abs(Math.atan2(p[1] - lFw * iq, m.lambda + p[0] - lFw * id)) * 180 / Math.PI
+            var err = Math.abs(angleErr(p, lFw, id, iq))
             if (err > errMax) {
                 errMax = err
                 errAt = i
             }
         }
+        if (tab === 5) {
+            var largest = function(pts) { return Math.max.apply(null, pts.map(function(q) { return Math.abs(q[1]) })) }
+            series.push({name: "Without the model", color: plotColors[2], line: true, dots: true, pts: errNo})
+            if (fit) {
+                series.push({name: "With the model", color: plotColors[4], line: true, dots: true, pts: errWith})
+            }
+            if (errNo.length > 0) {
+                note = "Largest angle error without the model " + largest(errNo).toFixed(1) + "°" +
+                        (fit ? ", with the model " + largest(errWith).toFixed(1) + "°" : "")
+            }
+            return {series: series, xLabel: "Current on the firmware MTPA path (A)", yLabel: "Observer angle error (°)",
+                fromZero: true, note: note}
+        }
+
         series.push({name: "Needed, ψq / iq", color: plotColors[0], line: true, dots: true, pts: need})
         series.push({name: "Firmware", color: plotColors[2], line: true, dash: true, pts: fw})
         if (fit) {
@@ -1498,6 +1541,7 @@ Item {
 
         if (fromZero) {
             y0 = Math.min(y0, 0)
+            y1 = Math.max(y1, 0)
         }
         if (x1 - x0 < 1e-9) { x0 -= 1; x1 += 1 }
         if (y1 - y0 < 1e-9) { y1 += 1 }
@@ -1684,12 +1728,32 @@ Item {
         if (!failed) {
             setStatus("Done, " + points.length + " points")
         }
+        updateFromConfig()
+    }
+
+    // The fit, the table and the plots, which all depend on the motor configuration
+    function updateFromConfig() {
         fit = fitModel()
         fitInfo.text = fitText(fit)
         var cp = configParams()
         configInfo.text = configText(cp, fit)
         configChanges = changesFrom(cp, fit)
         plot.requestPaint()
+    }
+
+    // A motor configuration read from the controller, with Reload or by VESC Tool
+    Connections {
+        target: mMcConf
+
+        function onUpdated() {
+            if (running) {
+                return
+            }
+            status.text = "Read the motor configuration"
+            if (points.length > 0) {
+                updateFromConfig()
+            }
+        }
     }
 
     Connections {
