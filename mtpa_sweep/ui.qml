@@ -209,15 +209,23 @@ Item {
             TabBar {
                 id: tabs
                 Layout.fillWidth: true
-                TabButton { text: "Torque" }
-                TabButton { text: "Flux Q" }
-                TabButton { text: "Flux D" }
-                TabButton { text: "Inductance" }
-                TabButton { text: "MTPA Angle" }
-                TabButton { text: "Observer" }
-                TabButton { text: "Model" }
-                TabButton { text: "Incremental" }
+                // The ComboBox below takes its place where the tabs do not fit, such as in portrait on a phone,
+                // where the bar would scroll with half of the tabs out of sight
+                visible: contentWidth <= scroll.availableWidth
+                property var names: ["Torque", "Flux Q", "Flux D", "Inductance", "MTPA Angle", "Observer", "Model", "Incremental"]
+                Repeater {
+                    model: tabs.names
+                    TabButton { text: modelData }
+                }
                 onCurrentIndexChanged: plot.requestPaint()
+            }
+
+            ComboBox {
+                Layout.fillWidth: true
+                visible: !tabs.visible
+                model: tabs.names
+                currentIndex: tabs.currentIndex
+                onActivated: function(index) { tabs.currentIndex = index }
             }
 
             Canvas {
