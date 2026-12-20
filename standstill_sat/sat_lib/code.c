@@ -36,6 +36,8 @@ HEADER
 #define ALIGN_HOLD_TIME		0.3
 #define RAMP_MARGIN			1.5		// Shortest ramp over the one the configured inductance needs at the voltage limit
 #define DEG_TO_RAD			(M_PI / 180.0)
+#define TRACE_LEN			200		// Samples of the trace of the first run on the q axis, decimated to fit
+#define TRACE_CH			5
 
 enum {
 	STATE_IDLE = 0,
@@ -95,6 +97,12 @@ typedef struct {
 	// Allocated for the number of angles, as it is the most of the memory
 	dir_t *dir;
 	int n_alloc;
+
+	// Every trace_step-th sample of the first run on the q axis as (ref i-par i-perp psi-par disp), to see the
+	// drift and the motion that the averages hide. Without memory for it there is no trace.
+	float (*trace)[TRACE_CH];
+	volatile bool trace_on;
+	int trace_step, trace_n;
 
 	volatile int state;
 	volatile int runs;
@@ -189,13 +197,23 @@ static void pwm_cb(void) {
 			bin->n++;
 		}
 
+		if (d->trace_on && (j - 1) % d->trace_step == 0 && d->trace_n < TRACE_LEN) {
+			float *t = d->trace[d->trace_n++];
+			t[0] = profile(r, j);
+			t[1] = id;
+			t[2] = iq;
+			t[3] = r->par * r->dt;
+			t[4] = r->disp;
+		}
+
 		r->i_peak = fmaxf(r->i_peak, i_abs);
 		r->duty_max = fmaxf(r->duty_max, fabsf(VESC_IF->mc_get_duty_cycle_now()));
 	}
 
-	// The dead time compensated voltage of the next cycle
-	r->vd_last = VESC_IF->foc_get_vd();
-	r->vq_last = VESC_IF->foc_get_vq();
+	// The dead time compensated voltage of the next cycle, without the filter that foc_get_vd has at low
+	// speed, which would make the flux lag the current
+	r->vd_last = VESC_IF->foc_get_vd_raw();
+	r->vq_last = VESC_IF->foc_get_vq_raw();
 	r->id_last = id;
 	r->iq_last = iq;
 
@@ -321,7 +339,8 @@ static bool align(data *d, float phase, float side) {
 			hold(d, ALIGN_HOLD_TIME, d->i_align, d->i_align, phase, phase);
 }
 
-static bool run_profile(data *d, float phase_align, float phase, float amp, int n_ramp, float i_range, float i_start) {
+static bool run_profile(data *d, float phase_align, float phase, float amp, int n_ramp, float i_range, float i_start,
+		bool trace) {
 	run_t *r = &d->run;
 	r->active = false;
 
@@ -362,6 +381,11 @@ static bool run_profile(data *d, float phase_align, float phase, float amp, int 
 	r->vel = 0.0;
 	r->disp = 0.0;
 	r->disp_max = 0.0;
+	d->trace_on = trace && d->trace;
+	if (d->trace_on) {
+		d->trace_step = (r->n_total - 1 - r->k0 + TRACE_LEN - 1) / TRACE_LEN;
+		d->trace_n = 0;
+	}
 
 	// The setup must be written before the interrupt sees active
 	__asm__ volatile("" ::: "memory");
@@ -513,7 +537,8 @@ static void measure(data *d) {
 	VESC_IF->mc_set_pwm_callback(pwm_cb);
 
 	// The cycle time, from a run without current
-	if (!run_profile(d, 0.0, 0.0, 0.0, 10, 1.0, 0.0)) {
+	d->trace_n = 0;
+	if (!run_profile(d, 0.0, 0.0, 0.0, 10, 1.0, 0.0, false)) {
 		return;
 	}
 	d->dt = d->run.time / (float)(d->run.n_total - 1 - d->run.k0);
@@ -543,7 +568,8 @@ static void measure(data *d) {
 
 			// From the aligned d axis 90 degrees is the q axis and 180 degrees negative d
 			if (!align(d, phase_align, side) ||
-					!run_profile(d, phase_align, phase_align + 90.0 + a->angle, a->amp, n, a->target, d->i_align)) {
+					!run_profile(d, phase_align, phase_align + 90.0 + a->angle, a->amp, n, a->target, d->i_align,
+							rep == 0 && a->angle == 0.0)) {
 				return;
 			}
 			add_run(d, a);
@@ -599,7 +625,7 @@ static lbm_value ext_start(lbm_value *args, lbm_uint argn) {
 
 	// The hooks came with firmware 8.00. Older firmware leaves the pointers at 0.
 	if (!VESC_IF->foc_get_id_raw || !VESC_IF->foc_get_iq_raw || !VESC_IF->foc_update_openloop_phase ||
-			!VESC_IF->mc_isr_motor) {
+			!VESC_IF->mc_isr_motor || !VESC_IF->foc_get_vd_raw || !VESC_IF->foc_get_vq_raw) {
 		d->state = STATE_NO_FIRMWARE;
 		return VESC_IF->lbm_enc_sym_nil;
 	}
@@ -621,6 +647,10 @@ static lbm_value ext_start(lbm_value *args, lbm_uint argn) {
 		d->n_alloc = n_dirs;
 	}
 	d->n_dirs = n_dirs;
+
+	if (!d->trace) {
+		d->trace = VESC_IF->malloc(TRACE_LEN * sizeof(*d->trace));
+	}
 
 	d->current = fmaxf(VESC_IF->lbm_dec_as_float(args[0]), 0.0);
 	d->current_d = fmaxf(VESC_IF->lbm_dec_as_float(args[1]), 0.0);
@@ -665,9 +695,10 @@ static lbm_value float_list(const float *v, int n) {
 }
 
 /*
- * The point of one bin at one angle and polarity as (id iq psi-d psi-q n), in the frame of the rotor and
- * corrected for the motion. psi-d is the change of the d axis flux from the magnet flux. n is the number
- * of runs that measured the bin, and the result is nil when there were none.
+ * The point of one bin at one angle and polarity as (id iq psi-d psi-q n raw-psi-d raw-psi-q), in the frame
+ * of the rotor and corrected for the motion. psi-d is the change of the d axis flux from the magnet flux. n is
+ * the number of runs that measured the bin, and the result is nil when there were none. The raw flux is the
+ * same without the motion correction, to see what the correction takes out.
  */
 static lbm_value ext_result(lbm_value *args, lbm_uint argn) {
 	data *d = (data*)ARG;
@@ -699,22 +730,44 @@ static lbm_value ext_result(lbm_value *args, lbm_uint argn) {
 
 	// The motion error is psi_m * angle on the q axis and -psi_m * angle^2 / 2 on the d axis
 	const float k = d->k_motion;
-	const float psi_q = par * s + perp * c - k * a->disp[pol][b] / n;
-	float psi_d = par * c - perp * s;
+	const float raw_q = par * s + perp * c;
+	const float raw_d = par * c - perp * s;
+	const float psi_q = raw_q - k * a->disp[pol][b] / n;
+	float psi_d = raw_d;
 	if (d->psim > 0.0) {
 		psi_d += 0.5 * k * k / d->psim * a->disp2[pol][b] / n;
 	}
 
-	const float v[] = {i * c, i * s, psi_d, psi_q, n};
-	return float_list(v, 5);
+	const float v[] = {i * c, i * s, psi_d, psi_q, n, raw_d, raw_q};
+	return float_list(v, 7);
 }
 
-// (dt settle-time angles)
+// (dt settle-time angles k-motion). k-motion is signed: rotor motion toward the current gives it above zero,
+// so below zero the polarities differ by something else.
 static lbm_value ext_info(lbm_value *args, lbm_uint argn) {
 	(void)args; (void)argn;
 	data *d = (data*)ARG;
-	const float v[] = {d->dt, d->n_settle * d->dt, d->n_dirs};
-	return float_list(v, 3);
+	const float v[] = {d->dt, d->n_settle * d->dt, d->n_dirs, d->k_motion};
+	return float_list(v, 4);
+}
+
+// Sample k of the trace as (time ref i-par i-perp psi-par disp), time from the start of the integration and
+// psi-par the flux along the current without any correction. nil past the end.
+static lbm_value ext_trace(lbm_value *args, lbm_uint argn) {
+	data *d = (data*)ARG;
+
+	if (argn != 1 || !VESC_IF->lbm_is_number(args[0])) {
+		return VESC_IF->lbm_enc_sym_eerror;
+	}
+
+	const int k = VESC_IF->lbm_dec_as_i32(args[0]);
+	if (!d->trace || k < 0 || k >= d->trace_n) {
+		return VESC_IF->lbm_enc_sym_nil;
+	}
+
+	const float *t = d->trace[k];
+	const float v[] = {(k * d->trace_step + 1) * d->dt, t[0], t[1], t[2], t[3], t[4]};
+	return float_list(v, 6);
 }
 
 // One angle as (angle target peak ramp drift-par drift-perp duty motion), or nil. motion is the largest
@@ -748,6 +801,9 @@ static void stop(void *arg) {
 	if (d->dir) {
 		VESC_IF->free(d->dir);
 	}
+	if (d->trace) {
+		VESC_IF->free(d->trace);
+	}
 	VESC_IF->free(d);
 }
 
@@ -769,6 +825,7 @@ INIT_FUN(lib_info *info) {
 	VESC_IF->lbm_add_extension("ext-sat-result", ext_result);
 	VESC_IF->lbm_add_extension("ext-sat-info", ext_info);
 	VESC_IF->lbm_add_extension("ext-sat-dir", ext_dir);
+	VESC_IF->lbm_add_extension("ext-sat-trace", ext_trace);
 
 	d->thread = VESC_IF->spawn(thd, 2048, "Standstill Sat", d);
 

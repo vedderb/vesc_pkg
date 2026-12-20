@@ -18,8 +18,12 @@ Item {
     property var info: null
     property var fit: null
     property var resMeas: null
+    // The first run on the q axis, sample by sample
+    property var trace: []
     // The parameters that apply writes, from the last measurement
     property var configChanges: []
+    // Rotor turn in degrees electrical above which the correction is too far off to apply Lq
+    property real motionLimit: 30
     property bool running: false
     property bool failed: false
     property var plotColors: ["#4fc3f7", "#81c784", "#ffb74d", "#e57373", "#ba68c8", "#fff176", "#4db6ac", "#f06292"]
@@ -217,6 +221,7 @@ Item {
         info = null
         fit = null
         resMeas = null
+        trace = []
         configChanges = []
         fitInfo.text = ""
         configInfo.text = ""
@@ -943,17 +948,13 @@ Item {
         if (!f) {
             return points.length > 0 ? "The model could not be fitted to these points." : ""
         }
-        var s = "Saturation model: Iq " + satCurrent(f.iqInv) + (f.ik > 0 ? " above the knee at Ik " + f.ik.toFixed(0) + " A" : " without a knee") +
-                floorText(f)
-        if (f.useD) {
-            s += ", Ix " + satCurrent(f.ixInv) + " (from the drop of ψd alone " + satCurrent(f.ixInvD) + "), Id " + satCurrent(f.idInv)
-        } else {
-            s += ", the d axis was not measured"
-        }
-        s += ", on Lq0 " + (f.lq0 * 1e6).toFixed(1) + " µH and Ld0 " + (f.ld0 * 1e6).toFixed(1) + " µH " +
-                (f.l0Measured ? "at zero current" : "from the configuration, as they were not measured")
+        var s = "Saturation model fitted, see the table" + (f.useD ? "" : ", without Id and Ix as the d axis was not measured") +
+                (f.l0Measured ? "" : ", on Lq0 and Ld0 from the configuration, as they were not measured")
         s += ". Largest error of the model " + (f.errQ * 100).toFixed(1) + " % on ψq and " + (f.errD * 100).toFixed(1) +
                 " % on ψd, of the largest flux change."
+        if (f.useD) {
+            s += " Ix from the drop of ψd alone is " + satCurrent(f.ixInvD) + ", which by reciprocity should be close to the one in the table."
+        }
         if (isFinite(f.loss)) {
             s += " With Lq - Ld of the model in the firmware MTPA formula, every control cycle, the torque is up to " +
                     (f.loss * 100).toFixed(1) + " % below the best of the map, at " + f.lossAt.toFixed(0) + " A."
@@ -1062,10 +1063,21 @@ Item {
         return res
     }
 
+    function maxMotion() {
+        return Math.max.apply(null, dirs.filter(function(d) { return d && d.target > 0 }).map(function(d) { return d.motion }))
+    }
+
     // A saturation current to write from its inverse, 0 for off. The configuration holds up to 3000 A, and
     // a q axis saturation current below zero would raise Lq with the current.
     function satAmps(inv, positive) {
         return Math.abs(inv) > 1 / 3000 && (!positive || inv > 0) ? 1 / inv : 0
+    }
+
+    // The saturation parameters as the configuration holds them, with Id and Ix only when the d axis was measured
+    function satParams(f) {
+        var iq = satAmps(f.iqInv, true)
+        return {iq: iq, ik: iq > 0 ? Math.min(f.ik, 3000) : 0, floor: iq > 0 ? f.floor : 0,
+                id: f.useD ? satAmps(f.idInv, false) : NaN, ix: f.useD ? satAmps(f.ixInv, false) : NaN}
     }
 
     /*
@@ -1077,21 +1089,23 @@ Item {
      * will use. Without the d axis only Iq and the knee are fitted, and Id and Ix stay as they are.
      */
     function changesFrom(c, f) {
-        var list = [["foc_motor_r", c.r, 1e3, "mΩ"], ["foc_motor_l", c.l, 1e6, "µH"], ["foc_motor_ld_lq_diff", c.dl, 1e6, "µH"],
-                    ["foc_current_kp", c.kp, 1, ""], ["foc_current_ki", c.ki, 1, ""]]
+        var list = [["foc_motor_r", c.r, 1e3, "mΩ"], ["foc_current_ki", c.ki, 1, ""]]
+        // Beyond this the q axis flux is mostly the magnet flux that the turn sweeps, which can give Lq below Ld
+        if (maxMotion() > motionLimit) {
+            return list.filter(function(p) { return isFinite(p[1]) })
+        }
+        list.push(["foc_motor_l", c.l, 1e6, "µH"], ["foc_motor_ld_lq_diff", c.dl, 1e6, "µH"], ["foc_current_kp", c.kp, 1, ""])
         if (f && mMcConf.hasParam("foc_sat_iq")) {
-            var iqSat = satAmps(f.iqInv, true)
-            list.push(["foc_sat_iq", iqSat, 1, "A"])
+            var sat = satParams(f)
+            list.push(["foc_sat_iq", sat.iq, 1, "A"])
             if (mMcConf.hasParam("foc_sat_ik")) {
-                list.push(["foc_sat_ik", iqSat > 0 ? Math.min(f.ik, 3000) : 0, 1, "A"])
+                list.push(["foc_sat_ik", sat.ik, 1, "A"])
             }
             if (mMcConf.hasParam(floorParam)) {
-                list.push([floorParam, iqSat > 0 ? f.floor : 0, 100, "%"])
+                list.push([floorParam, sat.floor, 100, "%"])
             }
-            if (f.useD) {
-                list.push(["foc_sat_id", satAmps(f.idInv, false), 1, "A"])
-                list.push(["foc_sat_ix", satAmps(f.ixInv, false), 1, "A"])
-            }
+            // Id and Ix are NaN without the d axis, which the filter leaves out
+            list.push(["foc_sat_id", sat.id, 1, "A"], ["foc_sat_ix", sat.ix, 1, "A"])
             if (mMcConf.isParamBitfield("foc_sat_comp_mode")) {
                 list.push(["foc_sat_comp_mode", satBits() | satObserver | satMtpa | satDecoupling, 1, "", true])
             }
@@ -1137,13 +1151,13 @@ Item {
             }
         })
         mCommands.setMcconf(true)
-        configInfo.text = configText(configParams())
+        configInfo.text = configText(configParams(), fit)
         fitInfo.text = fitText(fit)
         plot.requestPaint()
         status.text = "Wrote " + changes.length + " parameters to the motor configuration"
     }
 
-    function configText(c) {
+    function configText(c, f) {
         if (!resMeas && points.length === 0) {
             return ""
         }
@@ -1163,6 +1177,21 @@ Item {
             [name("foc_motor_flux_linkage"), "needs rotation", fmt(mMcConf.getParamDouble("foc_motor_flux_linkage"), 1e3, "mWb")],
             [name("foc_observer_gain"), "from the flux linkage", fmt(mMcConf.getParamDouble("foc_observer_gain"), 1e-6, "")]
         ]
+        if (f) {
+            // A saturation parameter of 0 turns its term off, and firmware before 8.00 has no saturation model
+            var conf = function(p) { return mMcConf.hasParam(p) ? mMcConf.getParamDouble(p) : NaN }
+            var off = function(x, text) { return !isFinite(x) ? "–" : (x === 0 ? "off" : text) }
+            var amps = function(x) { return off(x, x.toFixed(0) + " A") }
+            var pct = function(x) { return off(x, (x * 100).toFixed(0) + " %") }
+            var sat = satParams(f)
+            rows.push([name("foc_sat_iq"), amps(sat.iq), amps(conf("foc_sat_iq"))],
+                      [name("foc_sat_ik"), amps(sat.ik), amps(conf("foc_sat_ik"))])
+            if (mMcConf.hasParam(floorParam)) {
+                rows.push([name(floorParam), pct(sat.floor), pct(conf(floorParam))])
+            }
+            rows.push([name("foc_sat_id"), amps(sat.id), amps(conf("foc_sat_id"))],
+                      [name("foc_sat_ix"), amps(sat.ix), amps(conf("foc_sat_ix"))])
+        }
         var s = "<table cellpadding='3'><tr><th align='left'>Motor configuration</th><th align='right'>Measured</th>" +
                 "<th align='right'>Configured</th></tr>"
         rows.forEach(function(r) {
@@ -1200,9 +1229,12 @@ Item {
                     ", peaks " + (Math.min.apply(null, reach) * 100).toFixed(0) + " to " + (Math.max.apply(null, reach) * 100).toFixed(0) + " % of the targets"
             // The rotor turns with the torque during each run. That is corrected for, from how much the two
             // polarities differ on the q axis, but less well the more it turns.
-            var motion = Math.max.apply(null, meas.map(function(d) { return d.motion }))
+            var motion = maxMotion()
             s += ", the rotor turned up to " + motion.toFixed(1) + "° electrical"
-            if (motion > 20) {
+            if (motion > motionLimit) {
+                s += ", which is too far for the correction, so apply leaves out the inductance, Kp and the saturation model" +
+                        ", brake the rotor or use shorter ramps or less current"
+            } else if (motion > 20) {
                 s += ", which is too far for the correction to be accurate, use shorter ramps or less current"
             }
             if (Math.max.apply(null, meas.map(function(d) { return d.duty })) > 0.97 * maxDuty) {
@@ -1340,7 +1372,7 @@ Item {
                                         pts: bd.map(function(p) { return [Math.abs(p.id), ldAt(fit, p.id) * 1e6] })})
                     }
                 }
-                series.push({name: "Model, dashed", color: textColor, pts: []})
+                series.push({name: "Model", color: textColor, line: true, dash: true, pts: []})
             }
             return {series: series, xLabel: "Current (A)", yLabel: "Flux / current (µH)", fromZero: true,
                 note: fit ? "The apparent inductances of the map and of the fitted model" : ""}
@@ -1361,7 +1393,7 @@ Item {
                 }
             })
             if (fit) {
-                series.push({name: "Model, dashed", color: textColor, pts: []})
+                series.push({name: "Model", color: textColor, line: true, dash: true, pts: []})
             }
             if (path.length > 0) {
                 var sched = gainSched()
@@ -1502,24 +1534,38 @@ Item {
         var named = series.filter(function(s) { return s.name })
         ctx.globalAlpha = 0.7
         ctx.fillStyle = "#202020"
-        ctx.fillRect(w - r - 178, t + 2, 176, named.length * 16 + 6)
+        ctx.fillRect(w - r - 198, t + 2, 196, named.length * 16 + 6)
         ctx.globalAlpha = 1
         var ly = t + 14
         series.forEach(function(s) {
             if (s.name) {
+                // A sample of the line in its dash, or a dot for points without a line. The dash scales with the
+                // line width, so the sample is long enough for two dashes.
+                ctx.strokeStyle = s.color
                 ctx.fillStyle = s.color
-                ctx.fillRect(w - r - 170, ly - 8, 12, 8)
+                ctx.beginPath()
+                if (s.line) {
+                    ctx.setLineDash(s.dash ? [6, 4] : [])
+                    ctx.moveTo(w - r - 190, ly - 4)
+                    ctx.lineTo(w - r - 158, ly - 4)
+                    ctx.stroke()
+                } else {
+                    ctx.arc(w - r - 174, ly - 4, 3, 0, 2 * Math.PI)
+                    ctx.fill()
+                }
                 ctx.fillStyle = textColor
                 ctx.fillText(s.name, w - r - 152, ly)
                 ly += 16
             }
         })
+        ctx.setLineDash([])
     }
 
     function csv() {
-        var res = "angle,polarity,bin,id,iq,psi_d,psi_q,runs\n"
+        var res = "angle,polarity,bin,id,iq,psi_d,psi_q,runs,raw_psi_d,raw_psi_q\n"
         points.forEach(function(p) {
-            res += [dirs[p.dir] ? dirs[p.dir].angle : "", p.pol === 0 ? "pos" : "neg", p.bin, p.id, p.iq, p.psiD, p.psiQ, p.n].join(",") + "\n"
+            res += [dirs[p.dir] ? dirs[p.dir].angle : "", p.pol === 0 ? "pos" : "neg", p.bin, p.id, p.iq, p.psiD, p.psiQ, p.n,
+                    p.rawD, p.rawQ].join(",") + "\n"
         })
 
         res += "\nangle,target,peak,ramp,drift_par,drift_perp,duty,motion\n"
@@ -1530,7 +1576,7 @@ Item {
         })
 
         if (info) {
-            res += "\ndt," + info.dt + "\nsettle," + info.settle + "\n"
+            res += "\ndt," + info.dt + "\nsettle," + info.settle + "\nk_motion," + info.kMotion + "\n"
         }
 
         // The parameters of the motor configuration, empty where not measured
@@ -1558,6 +1604,16 @@ Item {
             }
         }
 
+        // psi_par without the drift line or the motion correction, and psi_motion what the correction takes
+        // out of the q axis flux at that sample before the drift line
+        if (trace.length > 0) {
+            var k = info ? info.kMotion : 0
+            res += "\nt,ref,i_par,i_perp,psi_par,disp,psi_motion\n"
+            trace.forEach(function(p) {
+                res += [p.t, p.ref, p.iPar, p.iPerp, p.psiPar, p.disp, k * p.disp].join(",") + "\n"
+            })
+        }
+
         // The map on a grid, with psi_d the change from the magnet flux, empty outside of the measured range
         var rays = buildRays()
         var ext = extent()
@@ -1576,6 +1632,38 @@ Item {
                            "-4": "The firmware is too old", "-5": "The resistance takes all of the voltage at this current",
                            "-6": "The resistance measurement failed, by a fault or as the voltage did not grow with the current"})
 
+    // The result item being fetched, see send-item in the script
+    property int fetchItem: -1
+
+    Timer {
+        id: fetchTimer
+        // Asks again when the answer was lost
+        interval: 500
+        repeat: true
+        onTriggered: sendCode("(send-item " + fetchItem + ")")
+    }
+
+    function fetch(k) {
+        fetchItem = k
+        sendCode("(send-item " + k + ")")
+        fetchTimer.restart()
+    }
+
+    function finish() {
+        fetchTimer.stop()
+        fetchItem = -1
+        running = false
+        if (!failed) {
+            setStatus("Done, " + points.length + " points")
+        }
+        fit = fitModel()
+        fitInfo.text = fitText(fit)
+        var cp = configParams()
+        configInfo.text = configText(cp, fit)
+        configChanges = changesFrom(cp, fit)
+        plot.requestPaint()
+    }
+
     Connections {
         target: mCommands
 
@@ -1584,9 +1672,20 @@ Item {
             var str = data.toString().replace(/\0/g, "")
             var v = str.split(" ").slice(1).map(parseFloat)
 
+            // Result items start with their index, and one that was asked for again can come twice
+            var item = ["pt ", "dir ", "info ", "tr ", "end "].some(function(t) { return str.startsWith(t) })
+            if (item) {
+                if (v[0] !== fetchItem) {
+                    return
+                }
+                v = v.slice(1)
+            }
+
             if (str.startsWith("pt ")) {
-                points = points.filter(function(p) { return p.dir !== v[0] || p.pol !== v[1] || p.bin !== v[2] })
-                        .concat([{dir: v[0], pol: v[1], bin: v[2], id: v[3], iq: v[4], psiD: v[5], psiQ: v[6], n: v[7]}])
+                if (v.length > 3) {
+                    points = points.filter(function(p) { return p.dir !== v[0] || p.pol !== v[1] || p.bin !== v[2] })
+                            .concat([{dir: v[0], pol: v[1], bin: v[2], id: v[3], iq: v[4], psiD: v[5], psiQ: v[6], n: v[7], rawD: v[8], rawQ: v[9]}])
+                }
             } else if (str.startsWith("dir ")) {
                 var d = dirs.slice()
                 d[v[0]] = {angle: v[1], target: v[2], peak: v[3], ramp: v[4], driftPar: v[5], driftPerp: v[6], duty: v[7], motion: v[8]}
@@ -1594,24 +1693,28 @@ Item {
             } else if (str.startsWith("res ")) {
                 resMeas = {r: v[0], i1: v[1], r1: v[2], i2: v[3], r2: v[4]}
                 setStatus("Resistance " + (v[0] * 1e3).toPrecision(4) + " mΩ")
+            } else if (str.startsWith("tr ")) {
+                trace = trace.concat([{t: v[0], ref: v[1], iPar: v[2], iPerp: v[3], psiPar: v[4], disp: v[5]}])
             } else if (str.startsWith("info ")) {
-                info = {dt: v[0], settle: v[1], nDirs: v[2]}
+                info = {dt: v[0], settle: v[1], nDirs: v[2], kMotion: v[3]}
             } else if (str.startsWith("run ")) {
                 setStatus("Run " + Math.min(v[0] + 1, v[1]) + " of " + v[1])
             } else if (str.startsWith("err ")) {
                 setStatus(errors[v[0].toString()] || ("Error " + v[0]))
                 failed = true
+            } else if (str === "results") {
+                setStatus("Fetching the results")
+                fetch(0)
             } else if (str === "done") {
-                running = false
-                if (!failed) {
-                    setStatus("Done, " + points.length + " points")
+                finish()
+            }
+
+            if (item) {
+                if (str.startsWith("end ")) {
+                    finish()
+                } else {
+                    fetch(fetchItem + 1)
                 }
-                fit = fitModel()
-                fitInfo.text = fitText(fit)
-                var cp = configParams()
-                configInfo.text = configText(cp)
-                configChanges = changesFrom(cp, fit)
-                plot.requestPaint()
             }
         }
     }

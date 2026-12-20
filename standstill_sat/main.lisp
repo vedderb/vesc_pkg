@@ -11,20 +11,30 @@
         (and (> state 0) (< state 3))
 })
 
-; Every bin of every angle and polarity as (pt angle-index polarity bin id iq psi-d psi-q n), then each angle
-; as (dir index angle target peak ramp drift-par drift-perp duty motion) and (info dt settle-time angles)
-(defun send-results () {
+; Item k of the results. The UI fetches them one at a time and asks again when an answer is lost, as the link
+; drops messages that come faster than it sends. First every bin of every angle and polarity as
+; (pt k angle-index polarity bin id iq psi-d psi-q n raw-psi-d raw-psi-q), without the values when the bin has no
+; data, then each angle as (dir k index angle target peak ramp drift-par drift-perp duty motion),
+; (info k dt settle-time angles k-motion), the trace of the first run on the q axis as
+; (tr k time ref i-par i-perp psi-par disp) and last (end k).
+(defun send-item (k) {
         (var info (ext-sat-info))
         (var n-dirs (to-i (ix info 2)))
-        (looprange j 0 n-dirs {
-                (looprange pol 0 2
-                    (looprange b 0 16 {
-                            (var p (ext-sat-result j pol b))
-                            (if p (send-nums "pt" (append (list j pol b) p)))
-                    }))
-                (send-nums "dir" (cons j (ext-sat-dir j)))
-        })
-        (send-nums "info" info)
+        (var n-pts (* n-dirs 32))
+        (cond
+            ((< k n-pts) {
+                    (var j (/ k 32))
+                    (var pol (mod (/ k 16) 2))
+                    (var b (mod k 16))
+                    (send-nums "pt" (append (list k j pol b) (ext-sat-result j pol b)))
+            })
+            ((< k (+ n-pts n-dirs)) (send-nums "dir" (append (list k (- k n-pts)) (ext-sat-dir (- k n-pts)))))
+            ((= k (+ n-pts n-dirs)) (send-nums "info" (cons k info)))
+            (t {
+                    (var tr (ext-sat-trace (- k n-pts n-dirs 1)))
+                    (send-nums (if tr "tr" "end") (cons k tr))
+            })
+        )
 })
 
 ; The resistance from the voltage at two DC currents, the same measurement as in the motor detection, which
@@ -67,6 +77,7 @@
         (var i-res (if (> align (* 0.5 current)) align (* 0.5 current)))
         (var i-lim (conf-get 'l-current-max))
         (var res (if (> meas-res 0) (measure-res (if (> i-res i-lim) i-lim i-res)) 0))
+        (var ran nil)
         (cond
             ((< res 0) (send-nums "err" (list -6)))
             ((ext-sat-start current current-d dirs ramp-ms align repeats settle-ms res) {
@@ -81,14 +92,15 @@
                         (sleep 0.1)
                 })
                 (var state (car (ext-sat-state)))
-                (send-results)
+                (setq ran t)
                 (if (not (= state 3)) (send-nums "err" (list state)))
             })
             (t (send-nums "err" (list (car (ext-sat-state)))))
         )
         (conf-set 'foc-sensor-mode sensor-mode)
         (conf-set 'm-invert-direction invert)
-        (send-data "done")
+        ; With results the UI fetches them, see send-item
+        (send-data (if ran "results" "done"))
 })
 
 (defun start (current current-d angles ramp-ms align repeats meas-res)
