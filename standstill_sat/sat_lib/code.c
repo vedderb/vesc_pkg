@@ -31,9 +31,10 @@ HEADER
 #define MAX_SETTLE			2000
 #define BIN_RANGE			1.1		// The bins span the target current times this
 #define ALIGN_RAMP_TIME		0.2
-#define ALIGN_TURN_RATE		180.0	// Degrees per second that the align current turns at
+#define ALIGN_TURN_RATE		180.0	// Highest degrees per second that the align current turns at
 #define ALIGN_APPROACH		30.0	// Degrees that the current turns toward the side of the approach at the end
-#define ALIGN_HOLD_TIME		0.3
+#define ALIGN_HOLD_TIME		1.0
+#define SWING_TIME			0.3		// The last part of the hold, over which the swing of the rotor is measured
 #define RAMP_MARGIN			1.5		// Shortest ramp over the one the configured inductance needs at the voltage limit
 #define DEG_TO_RAD			(M_PI / 180.0)
 #define TRACE_LEN			200		// Samples of the trace of the first run on the q axis, decimated to fit
@@ -83,17 +84,30 @@ typedef struct {
 	float disp[2][NUM_BINS];
 	float disp2[2][NUM_BINS];
 	uint8_t n[2][NUM_BINS];
-	float angle, target, amp, peak, ramp, drift_par, drift_perp, duty_max, disp_max;
+	float angle, target, amp, peak, ramp, drift_par, drift_perp, duty_max, disp_max, swing;
 } dir_t;
+
+// Sums of the measurement of the swing of the rotor at the end of the alignment, see hold_swing
+typedef struct {
+	volatile bool on;
+	int k, n0, n, m;
+	float v0, psi, vq_last, iq_last, t, p, tt, pp, tp;
+} swing_t;
 
 typedef struct {
 	float current, current_d, i_align, t_ramp, t_settle;
+	// The order of the triangles: 1 positive first, -1 negative first and 0 alternating between the repeats,
+	// so that the errors that follow the order rather than the current cancel
+	float order;
 	int n_dirs, repeats, motor, n_settle;
 	float res, ind, psim, dt, align_phase, k_motion;
+	// The least squares sums of the motion fit, see add_run
+	float motion_rw, motion_ww;
 	// The resistance from the start arguments, or 0 for the one in the configuration
 	float res_arg;
 
 	run_t run;
+	swing_t swing;
 	// Allocated for the number of angles, as it is the most of the memory
 	dir_t *dir;
 	int n_alloc;
@@ -119,7 +133,8 @@ static float sin_deg(float deg) {
 }
 
 /*
- * Triangles of current: positive, negative, negative and positive. Both the integral of the current and
+ * Triangles of current: positive, negative, negative and positive, or the other way around with a negative
+ * amplitude. Both the integral of the current and
  * its first moment are zero, so the torque leaves the rotor at rest where it started, apart from friction,
  * cogging and the reluctance torque that differs between the polarities. Between the triangles the
  * current is zero for one sample. j counts from the start of the integration.
@@ -148,10 +163,39 @@ static float profile(const run_t *r, int j) {
  * the inertia, which is not known, so the torque without its constant factors, from the current and the
  * flux so far, is integrated twice here, and the scale is fitted afterwards.
  */
+/*
+ * One sample of the swing measurement: the mean of the voltage across the current, less the resistance,
+ * over the first n0 samples, and then the flux of that voltage without its mean, with a line fitted through
+ * it over n samples, the time centered.
+ */
+static void swing_sample(data *d, float iq) {
+	swing_t *s = &d->swing;
+	if (s->k > 0) {
+		const float v = s->vq_last - d->res * 0.5 * (iq + s->iq_last);
+		if (s->k <= s->n0) {
+			s->v0 += v / (float)s->n0;
+		} else {
+			s->psi += v - s->v0;
+			const float t = (float)(s->k - s->n0) - 0.5 * (float)s->n;
+			s->t += t;
+			s->p += s->psi;
+			s->tt += t * t;
+			s->pp += s->psi * s->psi;
+			s->tp += t * s->psi;
+			s->m++;
+		}
+	}
+	s->vq_last = VESC_IF->foc_get_vq_raw();
+	s->iq_last = iq;
+	if (++s->k > s->n0 + s->n) {
+		s->on = false;
+	}
+}
+
 static void pwm_cb(void) {
 	data *d = (data*)ARG;
 	run_t *r = &d->run;
-	if (!r->active) {
+	if (!r->active && !d->swing.on) {
 		return;
 	}
 
@@ -164,6 +208,11 @@ static void pwm_cb(void) {
 	// The frame of the open loop phase has its d axis along the current
 	const float id = VESC_IF->foc_get_id_raw();
 	const float iq = VESC_IF->foc_get_iq_raw();
+
+	if (!r->active) {
+		swing_sample(d, iq);
+		return;
+	}
 	const float i_abs = fabsf(id);
 	const int j = r->k - r->k0;
 
@@ -246,17 +295,25 @@ static bool aborted(data *d) {
 	return false;
 }
 
-// Ramps the open loop current from i_start to i_end and its phase from ph_start to ph_end over the time
+/*
+ * Ramps the open loop current from i_start to i_end and its phase from ph_start to ph_end over the time. The
+ * rotor follows the current like a mass on a spring, with hardly any damping, as the current controller
+ * cancels the voltage that its motion induces. A step in the current or in the speed of the phase sets it
+ * swinging, so both start and stop smoothly and change in small steps, with the highest speed 1.5 times the
+ * mean.
+ */
 static bool hold(data *d, float time, float i_start, float i_end, float ph_start, float ph_end) {
-	for (float t = 0.0;t < time;t += 0.01) {
+	const uint32_t start = VESC_IF->timer_time_now();
+	for (float t = 0.0;t < time;t = VESC_IF->timer_seconds_elapsed_since(start)) {
 		if (aborted(d)) {
 			return false;
 		}
 		// Commands from libraries do not reset the timeout
 		VESC_IF->timeout_reset();
 		const float f = t / time;
-		VESC_IF->foc_set_openloop_phase(i_start + (i_end - i_start) * f, ph_start + (ph_end - ph_start) * f);
-		VESC_IF->sleep_ms(10);
+		const float g = f * f * (3.0 - 2.0 * f);
+		VESC_IF->foc_set_openloop_phase(i_start + (i_end - i_start) * g, ph_start + (ph_end - ph_start) * g);
+		VESC_IF->sleep_ms(1);
 	}
 	return true;
 }
@@ -300,12 +357,46 @@ static float position(int k, int n) {
 	}
 }
 
+/*
+ * Holds the align current for SWING_TIME and measures how much the rotor still swings, as the amplitude in
+ * electrical degrees. Turning by an angle changes the magnet flux across the current by psi_m times the
+ * angle, so the PWM callback integrates the voltage across it, see swing_sample. Its offset, the mean over
+ * the first third, is taken out, and a line is fitted through the flux over the rest, as that mean is off by
+ * the part of a swing that it covers. What remains is taken as a sine. 0 without the flux linkage.
+ */
+static bool hold_swing(data *d, float phase, float *amp) {
+	swing_t *s = &d->swing;
+	*s = (swing_t){0};
+	s->n0 = (int)(SWING_TIME / (3.0 * d->dt));
+	s->n = 2 * s->n0;
+	__asm__ volatile("" ::: "memory");
+	s->on = true;
+	const bool ok = hold(d, SWING_TIME, d->i_align, d->i_align, phase, phase);
+	// The callback may lag the timer by a few samples
+	for (int k = 0;ok && s->on && k < 20;k++) {
+		VESC_IF->sleep_ms(1);
+	}
+	s->on = false;
+	VESC_IF->sleep_ms(1);
+
+	*amp = 0.0;
+	if (s->m > 10 && d->psim > 0.0) {
+		const float m = (float)s->m;
+		const float mt = s->t / m, mp = s->p / m;
+		const float vt = s->tt / m - mt * mt;
+		const float cov = s->tp / m - mt * mp;
+		const float res = s->pp / m - mp * mp - (vt > 0.0 ? cov * cov / vt : 0.0);
+		*amp = sqrtf(2.0 * fmaxf(res, 0.0)) * d->dt / d->psim * (180.0 / M_PI);
+	}
+	return ok;
+}
+
 // Turns the align current from at to the phase the short way, and leaves at there
 static bool turn(data *d, float *at, float phase) {
 	const float delta = wrap_deg(phase - *at);
 	const float from = *at;
 	*at = from + delta;
-	return hold(d, fabsf(delta) / ALIGN_TURN_RATE, d->i_align, d->i_align, from, *at);
+	return hold(d, 1.5 * fabsf(delta) / ALIGN_TURN_RATE, d->i_align, d->i_align, from, *at);
 }
 
 /*
@@ -320,11 +411,9 @@ static bool turn(data *d, float *at, float phase) {
  * of the approach unless the turn to the phase ends toward the side already. When the rotor is near the
  * start of the approach the current comes up there. The current is ramped, as a step makes the rotor
  * swing. The run ramps the current down only right before its triangles, so that cogging has no time to
- * turn the rotor away. The update from the PWM callback only works in open loop phase mode, so the off
- * delay keeps the motor in that mode while the current is zero.
+ * turn the rotor away. swing is the swing of the rotor that is left at the end, see hold_swing.
  */
-static bool align(data *d, float phase, float side) {
-	VESC_IF->mc_set_current_off_delay(2.0);
+static bool align(data *d, float phase, float side, float *swing) {
 	const float start = phase - side * ALIGN_APPROACH;
 	float at = d->align_phase;
 	const bool direct = wrap_deg(phase - at) * side >= ALIGN_APPROACH;
@@ -336,7 +425,8 @@ static bool align(data *d, float phase, float side) {
 	return hold(d, ALIGN_RAMP_TIME, 0.0, d->i_align, at, at) &&
 			(direct || turn(d, &at, start)) &&
 			turn(d, &at, phase) &&
-			hold(d, ALIGN_HOLD_TIME, d->i_align, d->i_align, phase, phase);
+			hold(d, ALIGN_HOLD_TIME - SWING_TIME, d->i_align, d->i_align, phase, phase) &&
+			hold_swing(d, phase, swing);
 }
 
 static bool run_profile(data *d, float phase_align, float phase, float amp, int n_ramp, float i_range, float i_start,
@@ -387,12 +477,18 @@ static bool run_profile(data *d, float phase_align, float phase, float amp, int 
 		d->trace_n = 0;
 	}
 
+	// Before the cycle time is known it is assumed to be at most 200 us
+	const float timeout = 2.0 * r->n_total * (d->dt > 0.0 ? d->dt : 200e-6) + 0.1;
+
+	// The update from the PWM callback only works in open loop phase mode, so the off delay keeps the motor
+	// in that mode while the current is zero. Set here, as the alignments with a long turn to the next rotor
+	// position outlast a delay set before them.
+	VESC_IF->mc_set_current_off_delay(timeout);
+
 	// The setup must be written before the interrupt sees active
 	__asm__ volatile("" ::: "memory");
 	r->active = true;
 
-	// Before the cycle time is known it is assumed to be at most 200 us
-	const float timeout = 2.0 * r->n_total * (d->dt > 0.0 ? d->dt : 200e-6) + 0.1;
 	const uint32_t start = VESC_IF->timer_time_now();
 	while (r->active) {
 		VESC_IF->timeout_reset();
@@ -450,23 +546,45 @@ static void add_run(data *d, dir_t *a) {
 	const float drift_disp = r->disp / (float)n_int;
 	const float drift_disp2 = r->disp * r->disp / (float)n_int;
 
-	for (int pol = 0;pol < 2;pol++) {
-		for (int b = 0;b < NUM_BINS;b++) {
+	for (int b = 0;b < NUM_BINS;b++) {
+		float i_m[2], par_m[2], disp_m[2];
+		bool ok[2];
+		for (int pol = 0;pol < 2;pol++) {
 			const bin_t *rise = &r->bins[2 * pol][b];
 			const bin_t *fall = &r->bins[2 * pol + 1][b];
-			if (rise->n == 0 || fall->n == 0) {
+			ok[pol] = rise->n > 0 && fall->n > 0;
+			if (!ok[pol]) {
 				continue;
 			}
-			a->i[pol][b] += 0.5 * (rise->i / rise->n + fall->i / fall->n);
-			a->par[pol][b] += 0.5 * dt * ((rise->par - drift_par * rise->k) / rise->n +
+			i_m[pol] = 0.5 * (rise->i / rise->n + fall->i / fall->n);
+			par_m[pol] = 0.5 * dt * ((rise->par - drift_par * rise->k) / rise->n +
 					(fall->par - drift_par * fall->k) / fall->n);
+			disp_m[pol] = 0.5 * ((rise->disp - drift_disp * rise->k) / rise->n +
+					(fall->disp - drift_disp * fall->k) / fall->n);
+			a->i[pol][b] += i_m[pol];
+			a->par[pol][b] += par_m[pol];
 			a->perp[pol][b] += 0.5 * dt * ((rise->perp - drift_perp * rise->k) / rise->n +
 					(fall->perp - drift_perp * fall->k) / fall->n);
-			a->disp[pol][b] += 0.5 * ((rise->disp - drift_disp * rise->k) / rise->n +
-					(fall->disp - drift_disp * fall->k) / fall->n);
+			a->disp[pol][b] += disp_m[pol];
 			a->disp2[pol][b] += 0.5 * ((rise->disp2 - drift_disp2 * rise->k) / rise->n +
 					(fall->disp2 - drift_disp2 * fall->k) / fall->n);
 			a->n[pol][b]++;
+		}
+
+		/*
+		 * The scale of the displacement to the error of the q axis flux, psi_m * angle, by least squares over
+		 * the bins of each run, as the motion turns around with the order of the triangles. On the q axis the
+		 * flux is odd in the current, so whatever the polarities differ by is error. The resistance, the dead
+		 * time and the timing cancel within each polarity, which leaves the motion, as the rotor turns
+		 * furthest during the middle two triangles. The flux of the negative polarity is scaled to the current
+		 * of the positive one in the same bin, and on the q axis the q axis of the rotor is along the current.
+		 */
+		if (a->angle == 0.0 && ok[0] && ok[1] && i_m[1] < 0.0) {
+			const float scale = -i_m[0] / i_m[1];
+			const float e = par_m[0] + scale * par_m[1];
+			const float w = disp_m[0] + scale * disp_m[1];
+			d->motion_rw += e * w;
+			d->motion_ww += w * w;
 		}
 	}
 
@@ -478,36 +596,6 @@ static void add_run(data *d, dir_t *a) {
 	d->dt = dt;
 }
 
-/*
- * The scale of the displacement to the error of the q axis flux, psi_m * angle, by least squares. On the
- * q axis the flux is odd in the current, so whatever the polarities differ by is error. The resistance,
- * the dead time and the timing cancel within each polarity, which leaves the motion, as the rotor turns
- * furthest during the middle two triangles. The flux of the negative polarity is scaled to the current
- * of the positive one in the same bin. 0 without the q axis.
- */
-static float fit_motion(data *d) {
-	const dir_t *a = &d->dir[0];
-	if (d->n_dirs < 1 || a->angle != 0.0) {
-		return 0.0;
-	}
-
-	float sum_rw = 0.0, sum_ww = 0.0;
-	for (int b = 0;b < NUM_BINS;b++) {
-		const int np = a->n[0][b], nn = a->n[1][b];
-		if (np == 0 || nn == 0 || a->i[1][b] >= 0.0) {
-			continue;
-		}
-		// On the q axis the q axis of the rotor is along the current
-		const float scale = -(a->i[0][b] / np) / (a->i[1][b] / nn);
-		const float r = a->par[0][b] / np + scale * a->par[1][b] / nn;
-		const float w = a->disp[0][b] / np + scale * a->disp[1][b] / nn;
-		sum_rw += r * w;
-		sum_ww += w * w;
-	}
-
-	return sum_ww > 0.0 ? sum_rw / sum_ww : 0.0;
-}
-
 static void measure(data *d) {
 	VESC_IF->mc_select_motor_thread(d->motor);
 
@@ -515,6 +603,8 @@ static void measure(data *d) {
 	d->ind = VESC_IF->get_cfg_float(CFG_PARAM_foc_motor_l);
 	d->psim = VESC_IF->get_cfg_float(CFG_PARAM_foc_motor_flux_linkage);
 	d->k_motion = 0.0;
+	d->motion_rw = 0.0;
+	d->motion_ww = 0.0;
 	const float i_lim = VESC_IF->get_cfg_float(CFG_PARAM_l_current_max);
 	const float i_max = fminf(d->current, i_lim);
 	const float i_d_max = fminf(d->current_d, i_lim);
@@ -552,6 +642,8 @@ static void measure(data *d) {
 		// position, and approached from the other side, which cancels the friction, see align
 		const float phase_align = position(rep, d->repeats);
 		const float side = (rep & 1) ? -1.0 : 1.0;
+		// With the order alternating with the side, an even number of repeats cancels both
+		const float order = d->order != 0.0 ? d->order : side;
 
 		for (int j = 0;j < d->n_dirs;j++) {
 			dir_t *a = &d->dir[j];
@@ -567,12 +659,14 @@ static void measure(data *d) {
 			a->ramp = n * d->dt;
 
 			// From the aligned d axis 90 degrees is the q axis and 180 degrees negative d
-			if (!align(d, phase_align, side) ||
-					!run_profile(d, phase_align, phase_align + 90.0 + a->angle, a->amp, n, a->target, d->i_align,
+			float swing = 0.0;
+			if (!align(d, phase_align, side, &swing) ||
+					!run_profile(d, phase_align, phase_align + 90.0 + a->angle, order * a->amp, n, a->target, d->i_align,
 							rep == 0 && a->angle == 0.0)) {
 				return;
 			}
 			add_run(d, a);
+			a->swing = fmaxf(a->swing, swing);
 
 			// The current lags the reference, so the next run scales the reference for the peak to reach the target
 			if (a->peak > 0.1 * a->target) {
@@ -585,7 +679,7 @@ static void measure(data *d) {
 	}
 
 	if (d->state == STATE_RUNNING) {
-		d->k_motion = fit_motion(d);
+		d->k_motion = d->motion_ww > 0.0 ? d->motion_rw / d->motion_ww : 0.0;
 		d->state = STATE_DONE;
 	}
 }
@@ -608,8 +702,8 @@ static void thd(void *arg) {
 static lbm_value ext_start(lbm_value *args, lbm_uint argn) {
 	data *d = (data*)ARG;
 
-	if (argn < 2 || argn > 8) {
-		VESC_IF->lbm_set_error_reason("Format: (ext-sat-start current current-d optAngles optRampMs optAlignCurrent optRepeats optSettleMs optRes)");
+	if (argn < 2 || argn > 9) {
+		VESC_IF->lbm_set_error_reason("Format: (ext-sat-start current current-d optAngles optRampMs optAlignCurrent optRepeats optSettleMs optRes optOrder)");
 		return VESC_IF->lbm_enc_sym_eerror;
 	}
 
@@ -663,6 +757,8 @@ static lbm_value ext_start(lbm_value *args, lbm_uint argn) {
 
 	d->t_settle = fmaxf(argn > 6 ? VESC_IF->lbm_dec_as_float(args[6]) : 2.0, 0.0) * 1e-3;
 	d->res_arg = argn > 7 ? VESC_IF->lbm_dec_as_float(args[7]) : 0.0;
+	const int order = argn > 8 ? VESC_IF->lbm_dec_as_i32(args[8]) : 0;
+	d->order = order > 0 ? 1.0 : (order < 0 ? -1.0 : 0.0);
 
 	const int motor = VESC_IF->mc_get_motor_thread();
 	d->motor = motor > 0 ? motor : 1;
@@ -742,13 +838,13 @@ static lbm_value ext_result(lbm_value *args, lbm_uint argn) {
 	return float_list(v, 7);
 }
 
-// (dt settle-time angles k-motion trace-length). k-motion is signed: rotor motion toward the current gives it above zero,
+// (dt settle-time angles k-motion trace-length order). k-motion is signed: rotor motion toward the current gives it above zero,
 // so below zero the polarities differ by something else.
 static lbm_value ext_info(lbm_value *args, lbm_uint argn) {
 	(void)args; (void)argn;
 	data *d = (data*)ARG;
-	const float v[] = {d->dt, d->n_settle * d->dt, d->n_dirs, d->k_motion, d->trace_n};
-	return float_list(v, 5);
+	const float v[] = {d->dt, d->n_settle * d->dt, d->n_dirs, d->k_motion, d->trace_n, d->order};
+	return float_list(v, 6);
 }
 
 // Sample k of the trace as (time ref i-par i-perp psi-par disp), time from the start of the integration and
@@ -770,8 +866,9 @@ static lbm_value ext_trace(lbm_value *args, lbm_uint argn) {
 	return float_list(v, 6);
 }
 
-// One angle as (angle target peak ramp drift-par drift-perp duty motion), or nil. motion is the largest
-// turn of the rotor during the runs at the angle, in electrical degrees, by the fitted scale.
+// One angle as (angle target peak ramp drift-par drift-perp duty motion swing), or nil. motion is the largest
+// turn of the rotor during the runs at the angle, in electrical degrees, by the fitted scale, and swing the
+// largest amplitude of the swing of the rotor at the end of their alignments, in electrical degrees.
 static lbm_value ext_dir(lbm_value *args, lbm_uint argn) {
 	data *d = (data*)ARG;
 
@@ -786,8 +883,8 @@ static lbm_value ext_dir(lbm_value *args, lbm_uint argn) {
 
 	const dir_t *a = &d->dir[j];
 	const float motion = d->psim > 0.0 ? fabsf(d->k_motion) * a->disp_max / d->psim * (180.0 / M_PI) : 0.0;
-	const float v[] = {a->angle, a->target, a->peak, a->ramp, a->drift_par, a->drift_perp, a->duty_max, motion};
-	return float_list(v, 8);
+	const float v[] = {a->angle, a->target, a->peak, a->ramp, a->drift_par, a->drift_perp, a->duty_max, motion, a->swing};
+	return float_list(v, 9);
 }
 
 static void stop(void *arg) {

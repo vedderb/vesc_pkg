@@ -66,6 +66,8 @@ Item {
         id: scroll
         anchors.fill: parent
         contentWidth: availableWidth
+        // Nothing scrolls sideways, and the bar would cover the grip below the plot when scrolled to the bottom
+        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
         ColumnLayout {
             width: scroll.availableWidth
@@ -88,10 +90,12 @@ Item {
                 }
                 Label { id: lbl4; text: "Align Current (A)"; tip: "Current that turns the d axis of the rotor to a known angle before each run. High enough to overcome friction and cogging." }
                 Param { label: lbl4; id: alignCurrent; from: 1; to: 1000; value: 10 }
-                Label { id: lbl5; text: "Repeats"; tip: "Runs at each angle that are averaged, each with the rotor at another position and aligned from the other side than the one before. An even number cancels the friction, and 4 or more the slots and the differences between the phases. One run takes about 0.7 seconds, most of it aligning the rotor." }
+                Label { id: lbl5; text: "Repeats"; tip: "Runs at each angle that are averaged, each with the rotor at another position and aligned from the other side than the one before. An even number cancels the friction and, with the triangle order alternating, the errors that follow the order, and 4 or more the slots and the differences between the phases. One run takes about 1.5 seconds, most of it aligning the rotor." }
                 Param { label: lbl5; id: repeats; from: 1; to: 50; value: 5 }
                 Label { id: lbl7; text: "Measure Resistance"; tip: "Measures the resistance before the run, from the voltage at two DC currents up to half of the current, and uses it in place of the one in the configuration. The flux is the integral of the voltage less the resistance times the current, so the resistance of the motor as it is now, warm or cold, makes the map more accurate." }
                 CheckBox { id: measRes; checked: true }
+                Label { id: lbl8; text: "Triangle Order"; tip: "Positive, negative, negative and positive, or negative, positive, positive and negative. The polarities of the q axis should give the same d axis flux, and on a rotor that turns during the run they differed with the order rather than the current, as the motion correction is only approximate. Alternating changes the order with each repeat, so that an even number of repeats cancels that." }
+                ComboBox { id: triOrder; Layout.fillWidth: true; model: ["Alternating", "Positive First", "Negative First"] }
             }
 
             RowLayout {
@@ -108,8 +112,14 @@ Item {
                     Layout.fillWidth: true
                     text: "Stop"
                     onClicked: {
-                        sendCode("(stop)")
-                        stopRetry.start()
+                        if (fetchItem >= 0) {
+                            setStatus("Stopped fetching the results")
+                            failed = true
+                            finish()
+                        } else {
+                            sendCode("(stop)")
+                            stopRetry.start()
+                        }
                     }
                 }
 
@@ -179,7 +189,7 @@ Item {
                 // The ComboBox below takes its place where the tabs do not fit, such as in portrait on a phone,
                 // where the bar would scroll with half of the tabs out of sight
                 visible: contentWidth <= scroll.availableWidth
-                property var names: ["Flux Q", "Flux D", "Inductance", "MTPA Angle", "Observer", "Observer Error", "Model", "Incremental"]
+                property var names: ["Flux Q", "Flux D", "Inductance", "MTPA Angle", "MTPA Error", "Observer", "Observer Error", "Model", "Incremental"]
                 Repeater {
                     model: tabs.names
                     TabButton { text: modelData }
@@ -198,7 +208,10 @@ Item {
             Canvas {
                 id: plot
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(300, scroll.availableHeight - y)
+                // Fills the rest of the view, or most of it when the text above leaves little room, as it can be
+                // scrolled to. Dragging the grip below sets the height instead.
+                Layout.preferredHeight: plotHeight > 0 ? plotHeight : Math.max(300, 0.8 * scroll.availableHeight, scroll.availableHeight - y)
+                property real plotHeight: 0
                 onWidthChanged: requestPaint()
                 onHeightChanged: requestPaint()
 
@@ -207,6 +220,45 @@ Item {
                     ctx.reset()
                     var p = plotData(tabs.currentIndex)
                     drawPlot(ctx, width, height, p.series, p.xLabel, p.yLabel, p.note, p.fromZero)
+                }
+            }
+
+            Item {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 16
+
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 60
+                    height: 4
+                    radius: 2
+                    color: textColor
+                    opacity: gripArea.containsMouse || gripArea.pressed ? 0.8 : 0.4
+                }
+
+                MouseArea {
+                    id: gripArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.SizeVerCursor
+                    // Keeps the scroll view from taking the drag as a flick on touch screens
+                    preventStealing: true
+                    property real y0
+                    property real h0
+                    // In the coordinates of the container, as the grip moves with the height it sets
+                    onPressed: function(m) {
+                        y0 = mapToItem(container, m.x, m.y).y
+                        h0 = plot.height
+                    }
+                    onPositionChanged: function(m) {
+                        if (pressed) {
+                            plot.plotHeight = Math.max(150, h0 + mapToItem(container, m.x, m.y).y - y0)
+                        }
+                    }
+                    onDoubleClicked: plot.plotHeight = 0
+                    ToolTip.visible: containsMouse && !pressed
+                    ToolTip.text: "Drag to resize the plot, double-click to fit it to the view again"
+                    ToolTip.delay: 500
                 }
             }
         }
@@ -274,7 +326,7 @@ Item {
         plot.requestPaint()
         sendCode("(start " + current.value + " " + currentD.value + " " + angles.value + " " +
                  (rampMs.value / 10).toFixed(1) + " " + alignCurrent.value + " " + repeats.value + " " +
-                 (measRes.checked ? 1 : 0) + ")")
+                 (measRes.checked ? 1 : 0) + " " + [0, 1, -1][triOrder.currentIndex] + ")")
     }
 
     // The machine parameters in the configuration, for the model lines
@@ -291,27 +343,36 @@ Item {
         }
     }
 
+    // The MTPA maximum of the map is flat at high current, so that a single noisy bin at the top of the map,
+    // which only the runs that reached that current fill, can move it by 15 degrees. The MTPA angle and the
+    // torque losses use only bins with at least this many runs.
+    property int mtpaMinRuns: 3
+
     // The angle in degrees that the firmware MTPA uses at current i, from the q axis
     function formulaAngle(i) {
         var m = motor()
         if (mMcConf.getParamEnum("foc_mtpa_mode") === 0 || i <= 0) {
             return 0
         }
-        // With the saturation model the firmware runs the formula with Lq - Ld of the model, also without
-        // saliency at zero current
+        // With the saturation model the firmware runs at the maximum torque of the model, also without saliency
+        // at zero current
         var cm = configModel(satMtpa)
         if (cm) {
             return modelMtpaAngle(cm, m, i)
         }
-        return m.dl === 0 ? 0 : idToAngle(mtpaFormula(m.lambda, m.dl, i), i)
+        return m.dl === 0 ? 0 : idToAngle(mtpaFormula(m.lambda, m.dl, m.dl, i), i)
     }
 
-    // The d axis current of the firmware MTPA formula at current i, with dl = Lq - Ld, as the firmware computes
-    // it: (lambda - sqrt(lambda^2 + 8 * dl^2 * i^2)) / (4 * dl), without the division by dl, so that it goes to
-    // zero with dl
-    function mtpaFormula(lambda, dl, i) {
-        var rootSum = lambda + Math.sqrt(lambda * lambda + 8 * dl * dl * i * i)
-        return rootSum > 1e-9 ? -2 * dl * i * i / rootSum : 0
+    /*
+     * The d axis current of the maximum torque at current i, where
+     * (Lq - Ldd) * iq^2 + (Ld - Lqq) * id^2 + 2 * Ldq * id * iq + (lambda - psi_x) * id = 0, with a = Lq - Ldd,
+     * b = Lqq - Ld and lambda the flux linkage - psi_x + 2 * Ldq * iq, and without saturation a = b = Lq - Ld.
+     * The firmware solves it for id at the measured iq, see mcpwm_foc.c, which settles on the same current. It
+     * is rearranged as there without the division by a + b, so that it goes to zero with a.
+     */
+    function mtpaFormula(lambda, a, b, i) {
+        var rootSum = lambda + Math.sqrt(Math.max(lambda * lambda + 4 * (a + b) * a * i * i, 0))
+        return rootSum > 1e-9 ? -2 * a * i * i / rootSum : 0
     }
 
     // The bits of the saturation compensation: what uses the saturation model in the firmware
@@ -339,8 +400,10 @@ Item {
         }
         var m = motor()
         var inv = function(x) { return Math.abs(x) > 0.01 ? 1 / x : 0 }
+        var ixx = mMcConf.hasParam("foc_sat_ixx") ? inv(mMcConf.getParamDouble("foc_sat_ixx")) : 0
         return {lq0: m.lq, ld0: m.ld, iqInv: inv(mMcConf.getParamDouble("foc_sat_iq")),
                 idInv: inv(mMcConf.getParamDouble("foc_sat_id")), ixInv: inv(mMcConf.getParamDouble("foc_sat_ix")),
+                ixxInv2: ixx * ixx,
                 ik: mMcConf.hasParam("foc_sat_ik") ? Math.max(mMcConf.getParamDouble("foc_sat_ik"), 0) : 0,
                 floor: mMcConf.hasParam(floorParam) ? Math.min(Math.max(mMcConf.getParamDouble(floorParam), 0), 0.95) : 0}
     }
@@ -388,13 +451,15 @@ Item {
      * The measured rays of the map in the half plane of positive iq, sorted by their angle from the q axis
      * towards negative id. Each holds the change of the d axis flux and the q axis flux against the current.
      * The negative polarity is mirrored to positive iq, which turns the sign of the q axis flux and keeps the
-     * d axis flux, and on the q axis both polarities are averaged.
+     * d axis flux, and on the q axis both polarities are averaged. Bins with fewer than minRuns runs are left
+     * out, but never more runs are asked for than the run had repeats.
      */
-    function buildRays() {
+    function buildRays(minRuns) {
+        var nMin = Math.min(minRuns || 1, points.reduce(function(s, p) { return Math.max(s, p.n) }, 1))
         var byAngle = {}
         points.forEach(function(p) {
             var dir = dirs[p.dir]
-            if (!dir) {
+            if (!dir || p.n < nMin) {
                 return
             }
             var a = p.pol === 0 ? dir.angle : -dir.angle
@@ -534,12 +599,25 @@ Item {
         return best
     }
 
+    // The angles around the best one that give at least 1 - frac of its torque, up to the edge of the map
+    function angleBand(rays, m, i, best, frac) {
+        var lo = best.angle, hi = best.angle
+        while (torqueAt(rays, m, i, lo - 0.25) >= best.torque * (1 - frac)) {
+            lo -= 0.25
+        }
+        while (torqueAt(rays, m, i, hi + 0.25) >= best.torque * (1 - frac)) {
+            hi += 0.25
+        }
+        return [lo, hi]
+    }
+
     /*
-     * The saturation model with three currents and a knee, for the firmware: 1 / Lq grows linearly with id,
-     * and with |iq| above the knee current Ik, below which Lq stays nearly flat, 1 / Ld grows linearly with
-     * id, and the drop of the d axis flux with iq follows from the cross term of Lq, as the flux is
-     * reciprocal: d psi-d / d iq = d psi-q / d id. The exact integral of that has a log, and the mean of
-     * psi-q^2 and psi-q * Lq0 * iq is within 4 % of it until Lq has halved.
+     * The saturation model with four currents and a knee, for the firmware: 1 / Lq grows linearly with id and
+     * with id^2, as on motors where id of either sign saturates the iron of the q axis, and with |iq| above the
+     * knee current Ik, below which Lq stays nearly flat, 1 / Ld grows linearly with id, and the drop of the d
+     * axis flux with iq follows from the change of the cross terms of Lq with id, as the flux is reciprocal:
+     * d psi-d / d iq = d psi-q / d id. With the id^2 term that makes Ld fall with iq. The exact integral of
+     * that has a log, and the mean of psi-q^2 and psi-q * Lq0 * iq is within 4 % of it until Lq has halved.
      *
      * With a floor only the iron part of Lq saturates: Lq0 less the leakage Ll = floor * Lq0, which stays.
      * All of the above holds for the iron part, so that Lq and the incremental Lq fall towards Ll instead of
@@ -551,7 +629,7 @@ Item {
      */
     function lqAt(f, id, iq) {
         var ll = leakage(f)
-        return ll + (f.lq0 - ll) / Math.max(1 + kneeCurrent(f.ik, iq) * f.iqInv + id * f.ixInv, 0.5)
+        return ll + (f.lq0 - ll) / Math.max(1 + kneeCurrent(f.ik, iq) * f.iqInv + id * (f.ixInv + id * f.ixxInv2), 0.5)
     }
 
     // The part of Lq that does not saturate, Ll
@@ -568,16 +646,17 @@ Item {
         return f.ld0 / Math.max(1 + id * f.idInv, 0.5)
     }
 
-    // The drop of psi-d with iq, from the iron part of psi-q, as only that changes with id
-    function crossD(f, psiQ, iq) {
+    // The drop of psi-d with iq, from the iron part of psi-q, as only that changes with id, and the change of the
+    // cross terms of Lq with id
+    function crossD(f, psiQ, iq, id) {
         var ll = leakage(f), lf0 = f.lq0 - ll, psiF = psiQ - ll * iq
-        return -psiF * (psiF + lf0 * iq) * f.ixInv / (4 * lf0)
+        return -psiF * (psiF + lf0 * iq) * (f.ixInv + 2 * id * f.ixxInv2) / (4 * lf0)
     }
 
     // [psi-d, psi-q] of the model, with psi-d the change from the magnet flux
     function modelAt(f, id, iq) {
         var psiQ = lqAt(f, id, iq) * iq
-        return [ldAt(f, id) * id + crossD(f, psiQ, iq), psiQ]
+        return [ldAt(f, id) * id + crossD(f, psiQ, iq, id), psiQ]
     }
 
     /*
@@ -591,14 +670,18 @@ Item {
         var ik = f.ik > 0 ? f.ik : 0
         var ll = leakage(f), lf0 = f.lq0 - ll
         var u = kneeCurrent(ik, iq) + ik
-        var dq = 1 + (u - ik) * f.iqInv + id * f.ixInv
+        // The id terms of dq are id * xId, and their change with id is cross
+        var xId = f.ixInv + id * f.ixxInv2, cross = xId + id * f.ixxInv2
+        var dq = 1 + (u - ik) * f.iqInv + id * xId
         var dd = 1 + id * f.idInv
         var lf = lf0 / Math.max(dq, 0.5), ld = f.ld0 / Math.max(dd, 0.5)
         var qLin = dq > 0.5
         var knee = ik > 0 ? ik * (u - ik) * f.iqInv / u : 0
-        var dlq = qLin ? -lf * f.ixInv / dq : 0
-        return {lqq: ll + (qLin ? lf * (1 + id * f.ixInv - knee) / dq : lf), ldq: iq * dlq,
-                ldd: (dd > 0.5 ? ld / dd : ld) - iq * iq * (2 * lf + lf0) * f.ixInv / (4 * lf0) * dlq}
+        var dlq = qLin ? -lf * cross / dq : 0
+        var psiF = lf * iq
+        return {lqq: ll + (qLin ? lf * (1 + id * xId - knee) / dq : lf), ldq: iq * dlq,
+                ldd: (dd > 0.5 ? ld / dd : ld) - iq * iq * (2 * lf + lf0) * cross / (4 * lf0) * dlq -
+                     2 * f.ixxInv2 * psiF * (psiF + lf0 * iq) / (4 * lf0)}
     }
 
     // The incremental inductances of the map at id and iq, by central differences over h, which is about one bin
@@ -737,10 +820,10 @@ Item {
      * Fits the model to the measured points, the negative polarity mirrored to positive iq. Lq0 and Ld0 are
      * held at those that the firmware takes from the motor inductance and its difference: the ones at zero
      * current, which apply writes, or the configured ones when they were not measured. Then Lq0 / Lq - 1 is
-     * linear in 1 / Iq and 1 / Ix, and on the d axis, with the cross term from that Ix, Ld0 / Ld - 1 in 1 / Id.
-     * The weights turn the residuals into residuals of the flux. The lowest currents are left out, as the
-     * flux over the current is noisy there. Ix is also fitted to the drop of the d axis flux alone, which by
-     * reciprocity should agree.
+     * linear in 1 / Iq, 1 / Ix and 1 / Ixx^2, and on the d axis, with the cross terms from those, Ld0 / Ld - 1
+     * in 1 / Id. The weights turn the residuals into residuals of the flux. The lowest currents are left out,
+     * as the flux over the current is noisy there. Ix is also fitted to the drop of the d axis flux alone, with
+     * Ixx of the fit, which by reciprocity should agree.
      *
      * The fit is the one that the firmware can use. When the firmware has the saturation model but not its
      * floor, the fit with the floor is in floorFit as well, or null when the floor does not fit clearly better,
@@ -772,39 +855,59 @@ Item {
         var c = configParams()
         var measured = isFinite(c.l) && isFinite(c.dl)
         var f = {lq0: measured ? c.lq : m.lq, ld0: measured ? c.ld : m.ld, l0Measured: measured,
-                 iqInv: 0, idInv: 0, ixInv: 0, ik: 0, floor: 0, ixInvD: NaN, useD: useD}
+                 iqInv: 0, idInv: 0, ixInv: 0, ixxInv2: 0, ik: 0, floor: 0, ixInvD: NaN, useD: useD}
         if (!(f.lq0 > 0) || !(f.ld0 > 0)) {
             return null
         }
 
         // For a knee current Ik and a floor, the iron part of Lq0 over that of Lq, (Lq0 - Ll) / (Lq - Ll) - 1, is
-        // linear in 1 / Iq and 1 / Ix. Ik is searched for, up to 1.5 times the largest current, with that fit for
+        // linear in 1 / Iq, 1 / Ix and 1 / Ixx^2. Ik is searched for, up to 1.5 times the largest current, with that fit for
         // each. It stays below Iq, so that the iron part of psi-q grows with iq at all currents, and without a
         // floor below 0.9 Iq, so that d psi-q / d iq stays clear of zero at high current. With Ik = Iq the iron
         // flux levels off to a constant, as in iron that saturates through. A firmware with the saturation model
-        // but without the knee gets none. The weights, with the cost over (Lq0 - Ll)^2, turn the residuals into
-        // residuals of the flux, so that the costs compare between floors.
+        // but without the knee gets none. The weights turn the residuals into residuals of the flux, so that the
+        // costs compare between floors and with those of psi-d below.
         var qPts = pts.filter(function(p) { return p.iq > 0.1 * s && p.psiQ > 0 })
         if (qPts.length < 3) {
             return null
         }
+        // The id^2 term only when the firmware has it. The configuration holds it with Lq falling with id^2, so
+        // where it would rise it is left out.
+        var withIxx = useD && (mMcConf.hasParam("foc_sat_ixx") || !mMcConf.hasParam("foc_sat_iq"))
+        var cols = useD ? (withIxx ? 3 : 2) : 1
+        // The cross terms also set the drop of psi-d with iq, psi-d - Ld * id = -U * (1 / Ix + 2 * id / Ixx^2), so
+        // they are fitted to that as well, at id <= 0 where Id is fitted. psi-q alone leaves them far from psi-d
+        // where its change with id is small or noisy.
+        var dPts = useD ? pts.filter(function(p) { return p.id <= 0 && p.iq > 0.1 * s }) : []
         var fitQ = function(ik, floor) {
             var ll = floor * f.lq0, lf0 = f.lq0 - ll
             var rows = qPts.map(function(p) {
                 var g = kneeCurrent(ik, p.iq)
                 var psiF = p.psiQ - ll * p.iq
-                return {x: useD ? [g / s, p.id / s] : [g / s], y: lf0 * p.iq / psiF - 1, w: Math.pow(psiF * psiF / p.iq, 2)}
+                var u = p.id / s
+                return {x: [g / s, u, u * u].slice(0, cols), y: lf0 * p.iq / psiF - 1, w: Math.pow(psiF * psiF / (lf0 * p.iq), 2)}
+            })
+            dPts.forEach(function(p) {
+                var psiF = p.psiQ - ll * p.iq
+                var u = psiF * (psiF + lf0 * p.iq) / (4 * lf0 * s)
+                rows.push({x: [0, -u, -2 * p.id / s * u].slice(0, cols), y: p.psiD - ldAt(f, p.id) * p.id, w: 1})
             })
             var cq = wls(rows)
+            if (cq && cols > 2 && cq[2] < 0) {
+                rows.forEach(function(r) { r.x.pop() })
+                cq = wls(rows)
+            }
             if (!cq || ik * cq[0] / s >= (floor > 0 ? 1 : 0.9)) {
                 return null
             }
             var cost = 0
             rows.forEach(function(r) {
-                var e = r.y - r.x[0] * cq[0] - (useD ? r.x[1] * cq[1] : 0)
+                var e = r.y
+                r.x.forEach(function(x, j) { e -= x * cq[j] })
                 cost += r.w * e * e
             })
-            return {cost: cost / (lf0 * lf0), ik: ik, floor: floor, iqInv: cq[0] / s, ixInv: useD ? cq[1] / s : 0}
+            return {cost: cost, ik: ik, floor: floor, iqInv: cq[0] / s, ixInv: useD ? cq[1] / s : 0,
+                ixxInv2: cq.length > 2 ? cq[2] / (s * s) : 0}
         }
         var withKnee = mMcConf.hasParam("foc_sat_ik") || !mMcConf.hasParam("foc_sat_iq")
         // Ik in steps of 1 % of the largest current and then of 0.1 %, or when coarse in steps of 5 % and then 1 %
@@ -831,69 +934,76 @@ Item {
             }
             return best
         }
-        var best = fitKnee(0, false)
+        // The fit to psi-d needs Ld, so with the d axis it runs again with Id from the first
+        for (var pass = 0; pass < (useD ? 2 : 1); pass++) {
+            var best = fitKnee(0, false)
 
-        // The floor is searched for in steps of floorStep and then of a fifth of that, below the lowest Lq of the
-        // points, as their iron part has to stay, with the coarse knee search and then the fine one at the best.
-        // It is kept when it is at least floorMin and lowers the flux residuals by floorGain, as a floor fits
-        // anything a little better: some of the noise and of the error of Lq0, or a shape that is not the one
-        // of the model. A smaller floor changes little.
-        if (withFloor && best && best.iqInv > 0) {
-            var floorMax = 0.9
-            qPts.forEach(function(p) { floorMax = Math.min(floorMax, 0.95 * p.psiQ / (p.iq * f.lq0)) })
-            var top = null
-            var higher = function(r) {
-                if (r && r.iqInv > 0 && (!top || r.cost < top.cost)) {
-                    top = r
-                }
-            }
-            for (var fl = floorStep; fl < floorMax; fl += floorStep) {
-                higher(fitKnee(fl, true))
-            }
-            if (top) {
-                var fl0 = top.floor
-                for (var j = -4; j <= 4; j++) {
-                    var x = fl0 + 0.2 * floorStep * j
-                    if (j !== 0 && x > 0 && x < floorMax) {
-                        higher(fitKnee(x, true))
+            // The floor is searched for in steps of floorStep and then of a fifth of that, below the lowest Lq of the
+            // points, as their iron part has to stay, with the coarse knee search and then the fine one at the best.
+            // It is kept when it is at least floorMin and lowers the flux residuals by floorGain, as a floor fits
+            // anything a little better: some of the noise and of the error of Lq0, or a shape that is not the one
+            // of the model. A smaller floor changes little.
+            if (withFloor && best && best.iqInv > 0) {
+                var floorMax = 0.9
+                qPts.forEach(function(p) { floorMax = Math.min(floorMax, 0.95 * p.psiQ / (p.iq * f.lq0)) })
+                var top = null
+                var higher = function(r) {
+                    if (r && r.iqInv > 0 && (!top || r.cost < top.cost)) {
+                        top = r
                     }
                 }
-                top = fitKnee(top.floor, false)
+                for (var fl = floorStep; fl < floorMax; fl += floorStep) {
+                    higher(fitKnee(fl, true))
+                }
+                if (top) {
+                    var fl0 = top.floor
+                    for (var j = -4; j <= 4; j++) {
+                        var x = fl0 + 0.2 * floorStep * j
+                        if (j !== 0 && x > 0 && x < floorMax) {
+                            higher(fitKnee(x, true))
+                        }
+                    }
+                    top = fitKnee(top.floor, false)
+                }
+                if (top && top.iqInv > 0 && top.floor >= floorMin && top.cost < floorGain * best.cost) {
+                    best = top
+                }
             }
-            if (top && top.iqInv > 0 && top.floor >= floorMin && top.cost < floorGain * best.cost) {
-                best = top
+            if (!best) {
+                return null
+            }
+            f.iqInv = best.iqInv
+            f.ixInv = best.ixInv
+            f.ixxInv2 = best.ixxInv2
+            f.ik = best.iqInv > 0 ? best.ik : 0
+            f.floor = best.iqInv > 0 ? best.floor : 0
+
+            if (useD) {
+                // Negative id only, where MTPA, field weakening and the observer run. Motors where only positive id
+                // saturates leave the one Id term of the model off there, rather than wrong on both sides.
+                var rows = []
+                pts.forEach(function(p) {
+                    if (p.id < -0.1 * ext.dMax) {
+                        var r = p.psiD - crossD(f, p.psiQ, p.iq, p.id)
+                        if (r * p.id > 0) {
+                            rows.push({x: [p.id / s], y: f.ld0 * p.id / r - 1, w: Math.pow(r * r / p.id, 2)})
+                        }
+                    }
+                })
+                var cd = rows.length > 1 ? wls(rows) : null
+                if (cd) {
+                    f.idInv = Math.max(cd[0] / s, 0)
+                }
             }
         }
-        if (!best) {
-            return null
-        }
-        f.iqInv = best.iqInv
-        f.ixInv = best.ixInv
-        f.ik = best.iqInv > 0 ? best.ik : 0
-        f.floor = best.iqInv > 0 ? best.floor : 0
 
         if (useD) {
-            // Negative id only, where MTPA, field weakening and the observer run. Motors where only positive id
-            // saturates leave the one Id term of the model off there, rather than wrong on both sides.
-            var rows = []
-            pts.forEach(function(p) {
-                if (p.id < -0.1 * ext.dMax) {
-                    var r = p.psiD - crossD(f, p.psiQ, p.iq)
-                    if (r * p.id > 0) {
-                        rows.push({x: [p.id / s], y: f.ld0 * p.id / r - 1, w: Math.pow(r * r / p.id, 2)})
-                    }
-                }
-            })
-            var cd = rows.length > 1 ? wls(rows) : null
-            if (cd) {
-                f.idInv = Math.max(cd[0] / s, 0)
-            }
-
             var num = 0, den = 0
             pts.forEach(function(p) {
                 if (p.iq > 0.1 * s) {
-                    var g = crossD({lq0: f.lq0, floor: f.floor, ixInv: 1}, p.psiQ, p.iq)
-                    var r2 = p.psiD - ldAt(f, p.id) * p.id
+                    var g = crossD({lq0: f.lq0, floor: f.floor, ixInv: 1, ixxInv2: 0}, p.psiQ, p.iq, p.id)
+                    var r2 = p.psiD - ldAt(f, p.id) * p.id - crossD({lq0: f.lq0, floor: f.floor, ixInv: 0, ixxInv2: f.ixxInv2},
+                                                                    p.psiQ, p.iq, p.id)
                     num += r2 * g
                     den += g * g
                 }
@@ -918,6 +1028,7 @@ Item {
         // How the model does on the map, as the firmware would use it: the torque that the MTPA formula with the
         // model loses, and the observer angle error with its inductance, along that MTPA path
         var rays = buildRays()
+        var mtpaRays = buildRays(mtpaMinRuns)
         f.loss = NaN
         f.lossAt = 0
         f.err = NaN
@@ -925,8 +1036,8 @@ Item {
         for (var n = 2; n <= 20; n++) {
             var i = ext.iMax * n / 20
             var a = modelMtpaAngle(f, m, i)
-            var best = bestAngle(rays, m, i)
-            var t = torqueAt(rays, m, i, a)
+            var best = bestAngle(mtpaRays, m, i)
+            var t = torqueAt(mtpaRays, m, i, a)
             if (isFinite(best.angle) && !best.limited && isFinite(t)) {
                 var loss = Math.max(0, 1 - t / best.torque)
                 if (!(loss <= f.loss)) {
@@ -966,18 +1077,18 @@ Item {
     }
 
     /*
-     * The MTPA angle that the firmware would run at current i with the model: its MTPA formula, with Lq - Ld
-     * of the model at the measured currents, every control cycle. That settles where the formula gives the
-     * current it was evaluated at, which is iterated to here. It is not the maximum of the torque of the
-     * model, as the formula is the maximum of a motor without saturation, but close to it in torque, as the
-     * torque is flat around the maximum. Each step leaves a fraction of the error that saturation keeps well
-     * below one.
+     * The MTPA angle that the firmware would run at current i with the model: its MTPA formula, with the
+     * inductances of the model at the measured currents, every control cycle. That settles where the formula
+     * gives the current it was evaluated at, which is iterated to here, halfway each step, as at high current
+     * the formula can overshoot.
      */
     function modelMtpaAngle(f, m, i) {
         var id = 0
-        for (var k = 0; k < 50; k++) {
+        for (var k = 0; k < 100; k++) {
             var iq = Math.sqrt(Math.max(i * i - id * id, 0))
-            var next = mtpaFormula(m.lambda, lqAt(f, id, iq) - ldAt(f, id), i)
+            var lq = lqAt(f, id, iq), inc = incModelAt(f, id, iq)
+            var lambda = m.lambda + crossD(f, lq * iq, iq, id) + 2 * inc.ldq * iq
+            var next = 0.5 * (id + mtpaFormula(lambda, lq - inc.ldd, inc.lqq - ldAt(f, id), i))
             var done = Math.abs(next - id) < 1e-4 * i
             id = next
             if (done) {
@@ -1004,7 +1115,7 @@ Item {
             s += " Ix from the drop of ψd alone is " + satCurrent(f.ixInvD) + ", which by reciprocity should be close to the one in the table."
         }
         if (isFinite(f.loss)) {
-            s += " With Lq - Ld of the model in the firmware MTPA formula, every control cycle, the torque is up to " +
+            s += " With the model in the firmware MTPA, the torque is up to " +
                     (f.loss * 100).toFixed(1) + " % below the best of the map, at " + f.lossAt.toFixed(0) + " A."
         }
         if (isFinite(f.err)) {
@@ -1038,7 +1149,7 @@ Item {
         var deg = function(x) { return x.toFixed(1) + "°" }
         var s = "With a floor of Lq, which this firmware does not have: Iq " + satCurrent(g.iqInv) +
                 (g.ik > 0 ? " above the knee at Ik " + g.ik.toFixed(0) + " A" : " without a knee") + floorText(g) +
-                (g.useD ? ", Ix " + satCurrent(g.ixInv) : "") + "."
+                (g.useD ? ", Ix " + satCurrent(g.ixInv) + ", Ixx " + satCurrent(Math.sqrt(g.ixxInv2)) : "") + "."
         // Only what differs as shown
         var parts = []
         var compare = function(text, a, b, show) {
@@ -1121,20 +1232,22 @@ Item {
         return Math.abs(inv) > 1 / 3000 && (!positive || inv > 0) ? 1 / inv : 0
     }
 
-    // The saturation parameters as the configuration holds them, with Id and Ix only when the d axis was measured
+    // The saturation parameters as the configuration holds them, with Id, Ix and Ixx only when the d axis was
+    // measured
     function satParams(f) {
         var iq = satAmps(f.iqInv, true)
         return {iq: iq, ik: iq > 0 ? Math.min(f.ik, 3000) : 0, floor: iq > 0 ? f.floor : 0,
-                id: f.useD ? satAmps(f.idInv, false) : NaN, ix: f.useD ? satAmps(f.ixInv, false) : NaN}
+                id: f.useD ? satAmps(f.idInv, false) : NaN, ix: f.useD ? satAmps(f.ixInv, false) : NaN,
+                ixx: f.useD ? satAmps(Math.sqrt(f.ixxInv2), true) : NaN}
     }
 
     /*
      * The parameters that the measurement gives, as [name, value, scale, unit, enum], only those that were
-     * measured. With the fit also the saturation model, when the firmware has it: the three currents, the knee
+     * measured. With the fit also the saturation model, when the firmware has it: the saturation currents, the knee
      * current, the floor of Lq when the firmware has that, and its use for the observer, MTPA and the
      * decoupling in the saturation compensation bits. Its
      * use for the current controller Kp stays as it is. The fit holds Lq0 and Ld0 at those that the firmware
-     * will use. Without the d axis only Iq and the knee are fitted, and Id and Ix stay as they are.
+     * will use. Without the d axis only Iq and the knee are fitted, and Id, Ix and Ixx stay as they are.
      */
     function changesFrom(c, f) {
         var list = [["foc_motor_r", c.r, 1e3, "mΩ"], ["foc_current_ki", c.ki, 1, ""]]
@@ -1152,8 +1265,11 @@ Item {
             if (mMcConf.hasParam(floorParam)) {
                 list.push([floorParam, sat.floor, 100, "%"])
             }
-            // Id and Ix are NaN without the d axis, which the filter leaves out
+            // Id, Ix and Ixx are NaN without the d axis, which the filter leaves out
             list.push(["foc_sat_id", sat.id, 1, "A"], ["foc_sat_ix", sat.ix, 1, "A"])
+            if (mMcConf.hasParam("foc_sat_ixx")) {
+                list.push(["foc_sat_ixx", sat.ixx, 1, "A"])
+            }
             if (mMcConf.isParamBitfield("foc_sat_comp_mode")) {
                 list.push(["foc_sat_comp_mode", satBits() | satObserver | satMtpa | satDecoupling, 1, "", true])
             }
@@ -1239,6 +1355,9 @@ Item {
             }
             rows.push([name("foc_sat_id"), amps(sat.id), amps(conf("foc_sat_id"))],
                       [name("foc_sat_ix"), amps(sat.ix), amps(conf("foc_sat_ix"))])
+            if (mMcConf.hasParam("foc_sat_ixx")) {
+                rows.push([name("foc_sat_ixx"), amps(sat.ixx), amps(conf("foc_sat_ixx"))])
+            }
         }
         var s = "<table cellpadding='3'><tr><th align='left'>Motor configuration</th><th align='right'>Measured</th>" +
                 "<th align='right'>Configured</th></tr>"
@@ -1284,6 +1403,11 @@ Item {
                         ", brake the rotor or use shorter ramps or less current"
             } else if (motion > 20) {
                 s += ", which is too far for the correction to be accurate, use shorter ramps or less current"
+            }
+            // A swing turns the axes of the run, which mixes psi-q into psi-d by its angle
+            var swing = Math.max.apply(null, meas.map(function(d) { return d.swing }))
+            if (isFinite(swing)) {
+                s += ", and still swung by up to ±" + swing.toFixed(1) + "° electrical at the end of the alignment"
             }
             if (Math.max.apply(null, meas.map(function(d) { return d.duty })) > 0.97 * maxDuty) {
                 s += ". The ramps reached the voltage limit, make them longer"
@@ -1363,26 +1487,37 @@ Item {
 
         var note = ""
         if (tab === 3) {
-            var meas = [], lim = [], form = [], top = null
+            var meas = [], lim = [], form = [], bandLo = [], bandHi = [], worst = null, beyond = NaN
+            var mtpaRays = buildRays(mtpaMinRuns)
             for (var n = 1; n <= 20; n++) {
                 var i = ext.iMax * n / 20
-                var best = bestAngle(rays, m, i)
+                var best = bestAngle(mtpaRays, m, i)
                 if (isFinite(best.angle)) {
                     (best.limited ? lim : meas).push([i, best.angle])
                     if (!best.limited) {
-                        top = {i: i, torque: best.torque}
+                        var band = angleBand(mtpaRays, m, i, best, 0.003)
+                        bandLo.push([i, band[0]])
+                        bandHi.unshift([i, band[1]])
+                    }
+                    // The torque that the firmware angle loses, at the currents where the maximum is within the map
+                    var tFw = best.limited ? NaN : torqueAt(mtpaRays, m, i, formulaAngle(i))
+                    if (!best.limited && !isFinite(tFw)) {
+                        beyond = isFinite(beyond) ? beyond : i
+                    } else if (isFinite(tFw) && (!worst || 1 - tFw / best.torque > worst.loss)) {
+                        worst = {i: i, loss: 1 - tFw / best.torque}
                     }
                 }
                 form.push([i, formulaAngle(i)])
             }
-            // The torque that the firmware angle loses at the highest current where the maximum is within the map.
-            // The angles reach different currents, so the largest current that was measured is often not covered.
-            if (top) {
-                var tFw = torqueAt(rays, m, top.i, formulaAngle(top.i))
-                note = isFinite(tFw) ?
-                            "At " + top.i.toFixed(0) + " A the firmware angle gives " + ((1 - tFw / top.torque) * 100).toFixed(1) + " % less torque" :
-                            "The firmware angle at " + top.i.toFixed(0) + " A needs more d axis current than was measured"
+            if (worst) {
+                note = "The firmware angle gives up to " + (worst.loss * 100).toFixed(1) + " % less torque, at " + worst.i.toFixed(0) + " A"
             }
+            if (isFinite(beyond)) {
+                note += (worst ? ". " : "") + "From " + beyond.toFixed(0) + " A it needs more d axis current than was measured"
+            }
+            note += (note ? ". " : "") + "Bins with fewer than " + mtpaMinRuns + " runs are left out"
+
+            series.push({name: "Within 0.3 % of best", color: plotColors[0], fill: true, pts: bandLo.concat(bandHi)})
             series.push({name: "From the map", color: plotColors[0], line: true, dots: true, pts: meas})
             series.push({name: "At the edge of the map", color: plotColors[3], dots: true, pts: lim})
             series.push({name: "Firmware MTPA", color: plotColors[2], line: true, dash: true, pts: form})
@@ -1391,12 +1526,65 @@ Item {
                 for (n = 1; n <= 20; n++) {
                     mod.push([ext.iMax * n / 20, modelMtpaAngle(fit, m, ext.iMax * n / 20)])
                 }
-                series.push({name: "Formula, model L", color: plotColors[4], line: true, pts: mod})
+                series.push({name: "Fitted model", color: plotColors[4], line: true, pts: mod})
             }
             return {series: series, xLabel: "Current (A)", yLabel: "MTPA angle (°)", fromZero: true, note: note}
         }
 
-        if (tab === 6) {
+        if (tab === 4) {
+            var lossRays = buildRays(mtpaMinRuns)
+            var bests = []
+            for (n = 1; n <= 20; n++) {
+                i = ext.iMax * n / 20
+                bests.push({i: i, best: bestAngle(lossRays, m, i)})
+            }
+            var sources = [{name: "Firmware MTPA", color: plotColors[2], angle: formulaAngle}]
+            if (fit) {
+                sources.push({name: "Fitted model", color: plotColors[4], angle: function(i) { return modelMtpaAngle(fit, m, i) }})
+            }
+            bests = bests.filter(function(b) { return isFinite(b.best.angle) && !b.best.limited })
+            // For the same torque the best angle needs less current, from the slope of its torque with the current.
+            // That is taken from a cubic through zero fitted to the best torque, as from one current to the next it
+            // follows the noise of the bins of the map, which moved the copper loss by a third.
+            var ct = bests.length >= 3 ? wls(bests.map(function(b) {
+                var u = b.i / ext.iMax
+                return {x: [u, u * u, u * u * u], y: b.best.torque, w: 1}
+            })) : null
+            var notes = []
+            sources.forEach(function(src) {
+                var torque = [], copper = [], worst = null
+                bests.forEach(function(b) {
+                    var t = torqueAt(lossRays, m, b.i, src.angle(b.i))
+                    var u = b.i / ext.iMax
+                    var slope = ct ? (ct[0] + 2 * ct[1] * u + 3 * ct[2] * u * u) / ext.iMax : NaN
+                    if (isFinite(t) && slope > 0) {
+                        var lost = Math.max(0, 1 - t / b.best.torque)
+                        // The copper loss grows with the square of the current
+                        var more = Math.pow(b.i / (b.i - lost * b.best.torque / slope), 2) - 1
+                        torque.push([b.i, lost * 100])
+                        copper.push([b.i, more * 100])
+                        if (!worst || lost > worst.torque) {
+                            worst = {i: b.i, torque: lost, copper: more}
+                        }
+                    }
+                })
+                series.push({name: src.name, color: src.color, line: true, dots: true, pts: torque})
+                series.push({color: src.color, line: true, dash: true, pts: copper})
+                if (worst) {
+                    notes.push(notes.length === 0 ?
+                                   src.name + " up to " + (worst.torque * 100).toFixed(1) + " % less torque or " +
+                                   (worst.copper * 100).toFixed(1) + " % more copper loss, at " + worst.i.toFixed(0) + " A" :
+                                   src.name + " " + (worst.torque * 100).toFixed(1) + " % and " + (worst.copper * 100).toFixed(1) +
+                                   " %, at " + worst.i.toFixed(0) + " A")
+                }
+            })
+            series.push({name: "Less torque", color: textColor, line: true, pts: []})
+            series.push({name: "More copper loss", color: textColor, line: true, dash: true, pts: []})
+            return {series: series, xLabel: "Current (A)", yLabel: "Loss against the best angle of the map (%)", fromZero: true,
+                note: notes.join(". ")}
+        }
+
+        if (tab === 7) {
             if (fit) {
                 // The model is drawn dashed in the colour of the map line, over the currents the map covers
                 for (k = 0; k < levels.length; k++) {
@@ -1426,7 +1614,7 @@ Item {
                 note: fit ? "The apparent inductances of the map and of the fitted model" : ""}
         }
 
-        if (tab === 7) {
+        if (tab === 8) {
             // The incremental inductances along the firmware MTPA path, of the map and of the fitted model, and
             // the bandwidth of the current controllers that follows with the configuration
             var path = incPath(rays, ext, formulaAngle)
@@ -1487,7 +1675,7 @@ Item {
                 errAt = i
             }
         }
-        if (tab === 5) {
+        if (tab === 6) {
             var largest = function(pts) { return Math.max.apply(null, pts.map(function(q) { return Math.abs(q[1]) })) }
             series.push({name: "Without the model", color: plotColors[2], line: true, dots: true, pts: errNo})
             if (fit) {
@@ -1582,13 +1770,19 @@ Item {
             ctx.fillStyle = s.color
             ctx.setLineDash(s.dash ? [6, 4] : [])
             var pts = s.pts.filter(function(p) { return isFinite(p[0]) && isFinite(p[1]) })
-            if (s.line && pts.length > 1) {
+            if ((s.line || s.fill) && pts.length > 1) {
                 ctx.beginPath()
                 ctx.moveTo(px(pts[0][0]), py(pts[0][1]))
                 for (var i = 1; i < pts.length; i++) {
                     ctx.lineTo(px(pts[i][0]), py(pts[i][1]))
                 }
-                ctx.stroke()
+                if (s.fill) {
+                    ctx.globalAlpha = 0.25
+                    ctx.fill()
+                    ctx.globalAlpha = 1
+                } else {
+                    ctx.stroke()
+                }
             }
             if (s.dots) {
                 pts.forEach(function(p) {
@@ -1619,6 +1813,10 @@ Item {
                     ctx.moveTo(w - r - 190, ly - 4)
                     ctx.lineTo(w - r - 158, ly - 4)
                     ctx.stroke()
+                } else if (s.fill) {
+                    ctx.globalAlpha = 0.25
+                    ctx.fillRect(w - r - 190, ly - 9, 32, 10)
+                    ctx.globalAlpha = 1
                 } else {
                     ctx.arc(w - r - 174, ly - 4, 3, 0, 2 * Math.PI)
                     ctx.fill()
@@ -1638,15 +1836,15 @@ Item {
                     p.rawD, p.rawQ].join(",") + "\n"
         })
 
-        res += "\nangle,target,peak,ramp,drift_par,drift_perp,duty,motion\n"
+        res += "\nangle,target,peak,ramp,drift_par,drift_perp,duty,motion,swing\n"
         dirs.forEach(function(d) {
             if (d) {
-                res += [d.angle, d.target, d.peak, d.ramp, d.driftPar, d.driftPerp, d.duty, d.motion].join(",") + "\n"
+                res += [d.angle, d.target, d.peak, d.ramp, d.driftPar, d.driftPerp, d.duty, d.motion, d.swing].join(",") + "\n"
             }
         })
 
         if (info) {
-            res += "\ndt," + info.dt + "\nsettle," + info.settle + "\nk_motion," + info.kMotion + "\n"
+            res += "\ndt," + info.dt + "\nsettle," + info.settle + "\nk_motion," + info.kMotion + "\norder," + ["negative first", "alternating", "positive first"][info.order + 1] + "\n"
         }
 
         // The parameters of the motor configuration, empty where not measured
@@ -1662,14 +1860,16 @@ Item {
         // The fitted model, with the saturation currents in A and 0 when off
         if (fit) {
             var inv = function(x) { return Math.abs(x) < 1e-9 ? 0 : 1 / x }
+            var inv2 = function(x) { return x < 1e-12 ? 0 : 1 / Math.sqrt(x) }
             res += "\nlq0," + fit.lq0 + "\nld0," + fit.ld0 + "\niq_sat," + inv(fit.iqInv) + "\niq_knee," + fit.ik + "\nid_sat," + inv(fit.idInv) +
-                    "\nix," + inv(fit.ixInv) + "\nix_from_psi_d," + inv(fit.ixInvD) + "\nerr_psi_q," + fit.errQ + "\nerr_psi_d," + fit.errD +
+                    "\nix," + inv(fit.ixInv) + "\nixx," + inv2(fit.ixxInv2) + "\nix_from_psi_d," + inv(fit.ixInvD) + "\nerr_psi_q," + fit.errQ + "\nerr_psi_d," + fit.errD +
                     "\nmtpa_loss," + fit.loss + "\nobserver_err_deg," + fit.err + "\nlq_floor," + fit.floor + "\n"
             var g = fit.floorFit
             if (g) {
                 // The fit with a floor of Lq, which the firmware does not have
                 res += "\nfloor_fit_lq_floor," + g.floor + "\nfloor_fit_iq_sat," + inv(g.iqInv) + "\nfloor_fit_iq_knee," + g.ik +
-                        "\nfloor_fit_id_sat," + inv(g.idInv) + "\nfloor_fit_ix," + inv(g.ixInv) + "\nfloor_fit_err_psi_q," + g.errQ +
+                        "\nfloor_fit_id_sat," + inv(g.idInv) + "\nfloor_fit_ix," + inv(g.ixInv) + "\nfloor_fit_ixx," + inv2(g.ixxInv2) +
+                        "\nfloor_fit_err_psi_q," + g.errQ +
                         "\nfloor_fit_err_psi_d," + g.errD + "\nfloor_fit_mtpa_loss," + g.loss + "\nfloor_fit_observer_err_deg," + g.err + "\n"
             }
         }
@@ -1791,7 +1991,8 @@ Item {
                 }
             } else if (str.startsWith("dir ")) {
                 var d = dirs.slice()
-                d[v[0]] = {angle: v[1], target: v[2], peak: v[3], ramp: v[4], driftPar: v[5], driftPerp: v[6], duty: v[7], motion: v[8]}
+                d[v[0]] = {angle: v[1], target: v[2], peak: v[3], ramp: v[4], driftPar: v[5], driftPerp: v[6], duty: v[7], motion: v[8],
+                    swing: v[9]}
                 dirs = d
             } else if (str.startsWith("res ")) {
                 resMeas = {r: v[0], i1: v[1], r1: v[2], i2: v[3], r2: v[4]}
@@ -1799,15 +2000,20 @@ Item {
             } else if (str.startsWith("tr ")) {
                 trace = trace.concat([{t: v[0], ref: v[1], iPar: v[2], iPerp: v[3], psiPar: v[4], disp: v[5]}])
             } else if (str.startsWith("info ")) {
-                info = {dt: v[0], settle: v[1], nDirs: v[2], kMotion: v[3]}
+                info = {dt: v[0], settle: v[1], nDirs: v[2], kMotion: v[3], order: v[5]}
             } else if (str.startsWith("run ")) {
                 setStatus("Run " + Math.min(v[0] + 1, v[1]) + " of " + v[1])
             } else if (str.startsWith("err ")) {
                 setStatus(errors[v[0].toString()] || ("Error " + v[0]))
                 failed = true
             } else if (str.startsWith("results ")) {
-                fetchTotal = v[0]
-                fetch(0)
+                // stopRetry runs from Stop until the run ends, and then the results are not fetched
+                if (stopRetry.running) {
+                    finish()
+                } else {
+                    fetchTotal = v[0]
+                    fetch(0)
+                }
             } else if (str === "done") {
                 finish()
             }

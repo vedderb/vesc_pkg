@@ -35,8 +35,8 @@
 ; Item k of the results. The UI fetches them one at a time and asks again when an answer is lost, as the link
 ; drops messages that come faster than it sends. First every bin of every angle and polarity as
 ; (pt k angle-index polarity bin id iq psi-d psi-q n raw-psi-d raw-psi-q), without the values when the bin has no
-; data, then each angle as (dir k index angle target peak ramp drift-par drift-perp duty motion),
-; (info k dt settle-time angles k-motion trace-length), the trace of the first run on the q axis as
+; data, then each angle as (dir k index angle target peak ramp drift-par drift-perp duty motion swing),
+; (info k dt settle-time angles k-motion trace-length order), the trace of the first run on the q axis as
 ; (tr k time ref i-par i-perp psi-par disp) and last (end k).
 (defun n-items () {
         (var info (ext-sat-info))
@@ -84,8 +84,9 @@
 ; Aligns the rotor and runs current triangles at angles evenly from the q axis to the negative d axis,
 ; repeats times each. The current is at most current, and its d component at most current-d. With
 ; current-d at 0 only the q axis is measured. With meas-res above 0 the resistance is measured first, at up to
-; half of the current, and used in place of the one in the configuration.
-(defun run (current current-d angles ramp-ms align repeats meas-res) {
+; half of the current, and used in place of the one in the configuration. order is 1 for the triangles positive
+; first, -1 negative first and 0 alternating between the repeats.
+(defun run (current current-d angles ramp-ms align repeats meas-res order) {
         (var dirs (if (> current-d 0) angles 1))
         (var total (* repeats dirs))
         ; HFI would add its pulses to the open loop current, and with the direction inverted the angles
@@ -106,7 +107,7 @@
         (var ran nil)
         (cond
             ((< res 0) (send-acked (nums-str "err" (list -6))))
-            ((ext-sat-start current current-d dirs ramp-ms align repeats settle-ms res) {
+            ((ext-sat-start current current-d dirs ramp-ms align repeats settle-ms res order) {
                 (sleep 0.05)
                 (var shown -1)
                 (loopwhile (busy) {
@@ -129,8 +130,8 @@
         (send-acked (if ran (nums-str "results" (list (n-items))) "done"))
 })
 
-(defun start (current current-d angles ramp-ms align repeats meas-res)
-    (spawn run current current-d angles ramp-ms align repeats meas-res)
+(defun start (current current-d angles ramp-ms align repeats meas-res order)
+    (spawn run current current-d angles ramp-ms align repeats meas-res order)
 )
 
 (defun stop () (ext-sat-stop))
