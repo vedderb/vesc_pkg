@@ -36,8 +36,13 @@
 ; drops messages that come faster than it sends. First every bin of every angle and polarity as
 ; (pt k angle-index polarity bin id iq psi-d psi-q n raw-psi-d raw-psi-q), without the values when the bin has no
 ; data, then each angle as (dir k index angle target peak ramp drift-par drift-perp duty motion),
-; (info k dt settle-time angles k-motion), the trace of the first run on the q axis as
+; (info k dt settle-time angles k-motion trace-length), the trace of the first run on the q axis as
 ; (tr k time ref i-par i-perp psi-par disp) and last (end k).
+(defun n-items () {
+        (var info (ext-sat-info))
+        (+ (* (to-i (ix info 2)) 33) (to-i (ix info 4)) 2)
+})
+
 (defun send-item (k) {
         (var info (ext-sat-info))
         (var n-dirs (to-i (ix info 2)))
@@ -120,8 +125,8 @@
         )
         (conf-set 'foc-sensor-mode sensor-mode)
         (conf-set 'm-invert-direction invert)
-        ; With results the UI fetches them, see send-item
-        (send-acked (if ran "results" "done"))
+        ; With results and their number the UI fetches them, see send-item
+        (send-acked (if ran (nums-str "results" (list (n-items))) "done"))
 })
 
 (defun start (current current-d angles ramp-ms align repeats meas-res)

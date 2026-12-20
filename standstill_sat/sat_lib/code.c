@@ -742,13 +742,13 @@ static lbm_value ext_result(lbm_value *args, lbm_uint argn) {
 	return float_list(v, 7);
 }
 
-// (dt settle-time angles k-motion). k-motion is signed: rotor motion toward the current gives it above zero,
+// (dt settle-time angles k-motion trace-length). k-motion is signed: rotor motion toward the current gives it above zero,
 // so below zero the polarities differ by something else.
 static lbm_value ext_info(lbm_value *args, lbm_uint argn) {
 	(void)args; (void)argn;
 	data *d = (data*)ARG;
-	const float v[] = {d->dt, d->n_settle * d->dt, d->n_dirs, d->k_motion};
-	return float_list(v, 4);
+	const float v[] = {d->dt, d->n_settle * d->dt, d->n_dirs, d->k_motion, d->trace_n};
+	return float_list(v, 5);
 }
 
 // Sample k of the trace as (time ref i-par i-perp psi-par disp), time from the start of the integration and

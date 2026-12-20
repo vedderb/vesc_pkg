@@ -851,9 +851,11 @@ Item {
         f.floor = best.iqInv > 0 ? best.floor : 0
 
         if (useD) {
+            // Negative id only, where MTPA, field weakening and the observer run. Motors where only positive id
+            // saturates leave the one Id term of the model off there, rather than wrong on both sides.
             var rows = []
             pts.forEach(function(p) {
-                if (Math.abs(p.id) > 0.1 * ext.dMax) {
+                if (p.id < -0.1 * ext.dMax) {
                     var r = p.psiD - crossD(f, p.psiQ, p.iq)
                     if (r * p.id > 0) {
                         rows.push({x: [p.id / s], y: f.ld0 * p.id / r - 1, w: Math.pow(r * r / p.id, 2)})
@@ -862,7 +864,7 @@ Item {
             })
             var cd = rows.length > 1 ? wls(rows) : null
             if (cd) {
-                f.idInv = cd[0] / s
+                f.idInv = Math.max(cd[0] / s, 0)
             }
 
             var num = 0, den = 0
@@ -877,12 +879,15 @@ Item {
             f.ixInvD = den > 0 ? num / den : NaN
         }
 
-        // The largest errors of the model at the points, against the largest flux change
+        // The largest errors of the model at the points, against the largest flux change. Only at id <= 0, where
+        // the firmware runs, as Id is fitted there and positive id can saturate far more than one Id term follows.
         var errQ = 0, errD = 0, ref = 0
         pts.forEach(function(p) {
             var mp = modelAt(f, p.id, p.iq)
-            errQ = Math.max(errQ, Math.abs(mp[1] - p.psiQ))
-            errD = Math.max(errD, Math.abs(mp[0] - p.psiD))
+            if (p.id <= 0) {
+                errQ = Math.max(errQ, Math.abs(mp[1] - p.psiQ))
+                errD = Math.max(errD, Math.abs(mp[0] - p.psiD))
+            }
             ref = Math.max(ref, Math.sqrt(p.psiD * p.psiD + p.psiQ * p.psiQ))
         })
         f.errQ = ref > 0 ? errQ / ref : NaN
@@ -971,7 +976,7 @@ Item {
         }
         var s = "Saturation model fitted, see the table" + (f.useD ? "" : ", without Id and Ix as the d axis was not measured") +
                 (f.l0Measured ? "" : ", on Lq0 and Ld0 from the configuration, as they were not measured")
-        s += ". Largest error of the model " + (f.errQ * 100).toFixed(1) + " % on ψq and " + (f.errD * 100).toFixed(1) +
+        s += ". Largest error of the model at id ≤ 0 " + (f.errQ * 100).toFixed(1) + " % on ψq and " + (f.errD * 100).toFixed(1) +
                 " % on ψd, of the largest flux change."
         if (f.useD) {
             s += " Ix from the drop of ψd alone is " + satCurrent(f.ixInvD) + ", which by reciprocity should be close to the one in the table."
@@ -1655,6 +1660,7 @@ Item {
 
     // The result item being fetched, see send-item in the script
     property int fetchItem: -1
+    property int fetchTotal: 0
 
     Timer {
         id: fetchTimer
@@ -1665,6 +1671,7 @@ Item {
     }
 
     function fetch(k) {
+        setStatus("Fetching the results, " + Math.floor(100 * k / fetchTotal) + " %")
         fetchItem = k
         sendCode("(send-item " + k + ")")
         fetchTimer.restart()
@@ -1734,8 +1741,8 @@ Item {
             } else if (str.startsWith("err ")) {
                 setStatus(errors[v[0].toString()] || ("Error " + v[0]))
                 failed = true
-            } else if (str === "results") {
-                setStatus("Fetching the results")
+            } else if (str.startsWith("results ")) {
+                fetchTotal = v[0]
                 fetch(0)
             } else if (str === "done") {
                 finish()
