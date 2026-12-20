@@ -3,9 +3,26 @@
 
 (def stop-req nil)
 (def hold-stop nil)
+(def seq 0)
+(def acked 0)
+
+(defun ack (n) (setq acked n))
+
+; Sends with a sequence number until the UI acknowledges it, as send-data loses data on a short link
+; dropout. Gives up after 5 s, so that without the UI the run still ends and sets back the configuration.
+(defun send-acked (str) {
+        (setq seq (+ seq 1))
+        (var tries 0)
+        (loopwhile (and (< acked seq) (< tries 25)) {
+                (send-data (str-merge (str-from-n seq) " " str))
+                (var t0 (systime))
+                (loopwhile (and (< acked seq) (< (secs-since t0) 0.2)) (sleep 0.01))
+                (setq tries (+ tries 1))
+        })
+})
 
 (defun send-nums (tag nums)
-    (send-data (str-merge tag " " (str-join (map (fn (x) (str-from-n (to-float x) "%.6g")) nums) " ")))
+    (send-acked (str-merge tag " " (str-join (map (fn (x) (str-from-n (to-float x) "%.6g")) nums) " ")))
 )
 
 ; Sends the points measured since sent and returns the new count
@@ -59,30 +76,31 @@
         (conf-set 'foc-sl-erpm (+ sl (* 2 (abs erpm))))
         (conf-set 'foc-sl-erpm-start (+ sl-start (* 2 (abs erpm))))
         (if (>= load 0) (spawn hold-speed load erpm))
+        ; The library takes the speed from the position, which is the encoder angle with an encoder and
+        ; else the electrical angle
+        (var pos-scale (if (= (conf-get 'm-sensor-port-mode) 0) 1 (conf-get 'foc-encoder-ratio)))
         (var start a-start)
         (var ind 0)
         (var ok t)
         (loopwhile (and ok (not stop-req) (< ind (length currents))) {
                 (var cur (ix currents ind))
                 (send-nums "cur" (list ind cur))
-                (ext-mtpa-start cur erpm start a-end a-step pairs pulse-ms search (not (= load -1)))
+                (ext-mtpa-start cur erpm start a-end a-step pairs pulse-ms search (not (= load -1)) pos-scale)
                 (sleep 0.05)
                 (var sent 0)
                 (loopwhile (busy) {
                         (setq sent (send-new cur sent))
                         (sleep 0.1)
                 })
-                ; Again from the first point, as send-data has no acknowledge and a short link dropout loses points
-                (send-new cur 0)
-
                 (var state (car (ext-mtpa-state)))
+                ; Before the last points, as the motor slows down while coasting and the sends can wait for the UI
+                (if (and (= state 3) (= ind 0) (= load -1)) {
+                        (sleep 0.02)
+                        (send-nums "lambda" (list (/ (abs (get-vq)) (abs (* (get-rpm) 0.10472)))))
+                })
+                (send-new cur sent)
                 (if (and search (= state 3)) (setq start (best-angle)))
-                (if (= state 3)
-                    (if (and (= ind 0) (= load -1)) {
-                            (sleep 0.02)
-                            (send-nums "lambda" (list (/ (abs (get-vq)) (abs (* (get-rpm) 0.10472)))))
-                    })
-                    {
+                (if (not (= state 3)) {
                         (send-nums "err" (list state))
                         (setq ok nil)
                 })
@@ -91,7 +109,7 @@
         (setq hold-stop t)
         (conf-set 'foc-sl-erpm sl)
         (conf-set 'foc-sl-erpm-start sl-start)
-        (send-data "done")
+        (send-acked "done")
 })
 
 (defun start (currents a-start erpm a-end a-step pairs pulse-ms search load)

@@ -47,14 +47,15 @@ typedef struct {
 // Sums of one pulse. Written in the control loop interrupt, so it only adds.
 typedef struct {
 	int n;
-	float id, iq, vd, vq, w, t, tt, tw, duty_max, v_in_min, v_in_max;
+	uint32_t t0;
+	float id, iq, vd, vq, w, t, tt, tw, time, duty_max, v_in_min, v_in_max;
 } sums_t;
 
 typedef struct {
 	float current, erpm, angle_start, angle_end, angle_step, t_pulse, t_settle;
 	int pairs;
 	bool search, hold;
-	float dir, id_now, iq_now, rpm_rate;
+	float dir, id_now, iq_now, rpm_rate, pos_scale, pos_last;
 
 	volatile bool sampling;
 	sums_t s;
@@ -72,16 +73,26 @@ static void pwm_cb(void) {
 	}
 
 	sums_t *s = &d->s;
-	const float t = s->n;
-	const float w = VESC_IF->mc_get_rpm() * (2.0 * M_PI / 60.0);
+	// The speed from the change of the position, as the speed estimate jumped at high current with an
+	// encoder, so that both fluxes of a pulse came out up to 4 % high. The first sample only starts it.
+	const float pos = VESC_IF->mc_get_pid_pos_now();
+	if (s->n == 0) {
+		s->t0 = VESC_IF->timer_time_now();
+	} else {
+		const float t = s->n;
+		const float w = remainderf(pos - d->pos_last, 360.0) * d->pos_scale * (M_PI / 180.0);
+		s->w += w;
+		s->t += t;
+		s->tt += t * t;
+		s->tw += t * w;
+		s->time = VESC_IF->timer_seconds_elapsed_since(s->t0);
+	}
+	d->pos_last = pos;
 	s->id += VESC_IF->foc_get_id();
 	s->iq += VESC_IF->foc_get_iq();
-	s->vd += VESC_IF->foc_get_vd();
-	s->vq += VESC_IF->foc_get_vq();
-	s->w += w;
-	s->t += t;
-	s->tt += t * t;
-	s->tw += t * w;
+	// The filter of foc_get_vd at low speed turns the voltage by a few degrees, which moves vd into psi_q
+	s->vd += VESC_IF->foc_get_vd_raw();
+	s->vq += VESC_IF->foc_get_vq_raw();
 	s->duty_max = fmaxf(s->duty_max, fabsf(VESC_IF->mc_get_duty_cycle_now()));
 	const float v_in = VESC_IF->mc_get_input_voltage_filtered();
 	s->v_in_min = fminf(s->v_in_min, v_in);
@@ -149,11 +160,9 @@ static bool pulse(data *d, float id, float iq, sums_t *m, float *acc) {
 
 	d->s = (sums_t){0};
 	d->s.v_in_min = 1e9;
-	const uint32_t start = VESC_IF->timer_time_now();
 	d->sampling = true;
 	const bool done = wait_for(d, d->t_pulse - d->t_settle);
 	d->sampling = false;
-	const float time = VESC_IF->timer_seconds_elapsed_since(start);
 
 	const sums_t s = d->s;
 	if (!done || s.n < 10 || aborted(d)) {
@@ -161,9 +170,13 @@ static bool pulse(data *d, float id, float iq, sums_t *m, float *acc) {
 	}
 
 	const float n = s.n;
+	// The speed has the n - 1 changes of the position between the first and the last sample
+	const float k = n - 1.0;
+	const float ts = s.time / k;
 	*m = s;
-	m->id /= n; m->iq /= n; m->vd /= n; m->vq /= n; m->w /= n;
-	*acc = (n * s.tw - s.t * s.w) / (n * s.tt - s.t * s.t) * (n / time);
+	m->id /= n; m->iq /= n; m->vd /= n; m->vq /= n;
+	m->w = s.w / s.time;
+	*acc = (k * s.tw - s.t * s.w) / (k * s.tt - s.t * s.t) / (ts * ts);
 	return true;
 }
 
@@ -376,8 +389,8 @@ static void thd(void *arg) {
 static lbm_value ext_start(lbm_value *args, lbm_uint argn) {
 	data *d = (data*)ARG;
 
-	if (argn < 5 || argn > 9) {
-		VESC_IF->lbm_set_error_reason("Format: (ext-mtpa-start current erpm angle-start angle-end angle-step optPairs optPulseMs optSearch optHold)");
+	if (argn < 5 || argn > 10) {
+		VESC_IF->lbm_set_error_reason("Format: (ext-mtpa-start current erpm angle-start angle-end angle-step optPairs optPulseMs optSearch optHold optPosScale)");
 		return VESC_IF->lbm_enc_sym_eerror;
 	}
 
@@ -391,8 +404,8 @@ static lbm_value ext_start(lbm_value *args, lbm_uint argn) {
 		return VESC_IF->lbm_enc_sym_nil;
 	}
 
-	// The hook came with firmware 8.00. Older firmware leaves the pointer at 0.
-	if (!VESC_IF->foc_set_id_override) {
+	// The hooks came with firmware 8.00. Older firmware leaves the pointers at 0.
+	if (!VESC_IF->foc_set_id_override || !VESC_IF->foc_get_vd_raw || !VESC_IF->foc_get_vq_raw) {
 		d->state = STATE_NO_FIRMWARE;
 		return VESC_IF->lbm_enc_sym_nil;
 	}
@@ -408,6 +421,8 @@ static lbm_value ext_start(lbm_value *args, lbm_uint argn) {
 	d->t_settle = 0.25 * d->t_pulse;
 	d->search = argn > 7 && !VESC_IF->lbm_is_symbol_nil(args[7]);
 	d->hold = argn > 8 && !VESC_IF->lbm_is_symbol_nil(args[8]);
+	// Electrical degrees per degree of the position
+	d->pos_scale = argn > 9 ? VESC_IF->lbm_dec_as_float(args[9]) : 1.0;
 	d->state = STATE_START;
 
 	return VESC_IF->lbm_enc_sym_true;

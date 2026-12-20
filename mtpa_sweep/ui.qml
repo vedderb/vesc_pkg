@@ -15,6 +15,7 @@ Item {
     property ConfigParams mMcConf: VescIf.mcConfig()
     property var points: []
     property real lambdaMeas: -1
+    property int lastSeq: 0
     property var fit: null
     // The parameters that apply writes, from the last measurement
     property var configChanges: []
@@ -138,7 +139,10 @@ Item {
                 Button {
                     Layout.fillWidth: true
                     text: "Stop"
-                    onClicked: sendCode("(stop)")
+                    onClicked: {
+                        sendCode("(stop)")
+                        stopRetry.start()
+                    }
                 }
 
                 Button {
@@ -256,11 +260,28 @@ Item {
         onAccepted: applyConfig(configChanges)
     }
 
+    // Stop is sent again until the run reports that it is done, as a short link dropout can lose it
+    Timer {
+        id: stopRetry
+        interval: 200
+        repeat: true
+        onTriggered: {
+            if (container.running) {
+                sendCode("(stop)")
+            } else {
+                stop()
+            }
+        }
+    }
+
     function sendCode(str) {
         mCommands.sendCustomAppData(str + "\0")
     }
 
     function start(currents) {
+        // Otherwise a Stop still being sent could stop the new run
+        stopRetry.stop()
+        lastSeq = 0
         points = []
         lambdaMeas = -1
         fit = null
@@ -1450,25 +1471,32 @@ Item {
         }
 
         function onCustomAppDataReceived(data) {
-            // Strings from LispBM end with a null
-            var str = data.toString().replace(/\0/g, "")
-            var v = str.split(" ").slice(1).map(parseFloat)
+            // Strings from LispBM end with a null. Each starts with a sequence number, which is acknowledged also
+            // when it repeats because the acknowledge was lost, but handled only once.
+            var parts = data.toString().replace(/\0/g, "").split(" ")
+            var seq = parseInt(parts[0])
+            sendCode("(ack " + seq + ")")
+            if (!(seq > lastSeq)) {
+                return
+            }
+            lastSeq = seq
+            var tag = parts[1]
+            var v = parts.slice(2).map(parseFloat)
 
-            if (str.startsWith("pt ")) {
-                // Points are sent again after each current, so a repeat replaces the earlier copy
-                points = points.filter(function(p) { return p.cur !== v[0] || p.angle !== v[1] }).concat([{cur: v[0], angle: v[1], id: v[2], iq: v[3], pd: v[4], pq: v[5], t: v[6], acc: v[7], duty: v[8],
+            if (tag === "pt") {
+                points = points.concat([{cur: v[0], angle: v[1], id: v[2], iq: v[3], pd: v[4], pq: v[5], t: v[6], acc: v[7], duty: v[8],
                                             rej: v[9], vMin: v[10], vMax: v[11],
                                             ma: Math.atan2(-v[2], v[3]) * 180 / Math.PI, mi: Math.hypot(v[2], v[3])}])
                 setStatus("Measuring at " + v[0].toFixed(1) + " A")
                 plot.requestPaint()
-            } else if (str.startsWith("cur ")) {
+            } else if (tag === "cur") {
                 setStatus("Measuring at " + v[1].toFixed(1) + " A")
-            } else if (str.startsWith("lambda ")) {
+            } else if (tag === "lambda") {
                 lambdaMeas = v[0]
-            } else if (str.startsWith("err ")) {
+            } else if (tag === "err") {
                 setStatus(errors[v[0].toString()] || ("Error " + v[0]))
                 failed = true
-            } else if (str === "done") {
+            } else if (tag === "done") {
                 running = false
                 if (!failed) {
                     setStatus("Done, " + points.length + " points")
