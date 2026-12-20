@@ -31,7 +31,8 @@ HEADER
 #define MAX_SETTLE			2000
 #define BIN_RANGE			1.1		// The bins span the target current times this
 #define ALIGN_RAMP_TIME		0.2
-#define ALIGN_TURN_TIME		0.4
+#define ALIGN_TURN_RATE		180.0	// Degrees per second that the align current turns at
+#define ALIGN_APPROACH		30.0	// Degrees that the current turns toward the side of the approach at the end
 #define ALIGN_HOLD_TIME		0.3
 #define RAMP_MARGIN			1.5		// Shortest ramp over the one the configured inductance needs at the voltage limit
 #define DEG_TO_RAD			(M_PI / 180.0)
@@ -242,19 +243,81 @@ static bool hold(data *d, float time, float i_start, float i_end, float ph_start
 	return true;
 }
 
+// An angle in degrees within -180 to 180, without fmodf from the library. The angles here are at most a turn
+// or two off.
+static float wrap_deg(float a) {
+	while (a >= 180.0) {
+		a -= 360.0;
+	}
+	while (a < -180.0) {
+		a += 360.0;
+	}
+	return a;
+}
+
 /*
- * Turns the d axis of the rotor to the phase with current, from the phase of the last alignment, and holds
- * it there. The current is ramped, as a step makes the rotor swing. The run ramps the current down only
- * right before its triangles, so that cogging has no time to turn the rotor away. The update from the PWM
- * callback only works in open loop phase mode, so the off delay keeps the motor in that mode while the
- * current is zero.
+ * The rotor position of each repeat in electrical degrees. The slots, cogging and differences between the
+ * phases make the measurement depend on the position, most of all as its 1st, 2nd, 6th and 12th harmonic.
+ * n positions evenly over a turn cancel a harmonic unless n divides it, so all four unless n divides 12.
+ * For those n the positions combine groups that cancel some each: two positions 90 degrees apart the 2nd
+ * and the 6th, 165 apart the 12th, three positions 100 apart the 6th and the 12th, 130 apart the 12th, 120
+ * apart the 1st and the 2nd, and two positions 30 apart the 6th and 15 apart the 12th. What is left, as a
+ * part of what one position has:
+ *
+ * n = 2:  0 and 100, the 1st 0.64, the 2nd 0.17, the 6th and 12th 0.5 each, against 1 of the 2nd, 6th and
+ *         12th evenly
+ * n = 3:  0, 100 and 200, the 1st 0.22 and the 2nd 0.29, against 1 of the 6th and 12th evenly
+ * n = 4:  0 and 90 with 0 and 165, the 1st 0.09, against 1 of the 12th evenly
+ * n = 6:  0 and 90 with 0, 130 and 260, the 1st 0.07, against 1 of the 6th and 12th evenly
+ * n = 12: 0, 120 and 240 with 0 and 30 and with 0 and 15, nothing, against 1 of the 12th evenly
  */
-static bool align(data *d, float phase) {
+static float position(int k, int n) {
+	switch (n) {
+	case 2:
+	case 3: return 100.0 * k;
+	case 4: return 90.0 * (k & 1) + 165.0 * (k >> 1);
+	case 6: return 90.0 * (k & 1) + 130.0 * (k >> 1);
+	case 12: return 120.0 * (k % 3) + 30.0 * ((k / 3) & 1) + 15.0 * (k / 6);
+	default: return 360.0 * (float)k / (float)n;
+	}
+}
+
+// Turns the align current from at to the phase the short way, and leaves at there
+static bool turn(data *d, float *at, float phase) {
+	const float delta = wrap_deg(phase - *at);
+	const float from = *at;
+	*at = from + delta;
+	return hold(d, fabsf(delta) / ALIGN_TURN_RATE, d->i_align, d->i_align, from, *at);
+}
+
+/*
+ * Turns the d axis of the rotor to the phase with current and holds it there. Friction holds the rotor
+ * behind the current, by the same angle each time it comes from the same side, which averaging the repeats
+ * would not remove. So the current comes to the phase turning toward side, 1 or -1, over the last
+ * ALIGN_APPROACH degrees at least, and the repeats alternate the side. Then the rotor is behind by as much
+ * either way, which cancels with an even number of repeats and leaves one part in their number with an
+ * odd number.
+ *
+ * The current comes up at the phase of the last alignment, where the rotor is, and turns on to the start
+ * of the approach unless the turn to the phase ends toward the side already. When the rotor is near the
+ * start of the approach the current comes up there. The current is ramped, as a step makes the rotor
+ * swing. The run ramps the current down only right before its triangles, so that cogging has no time to
+ * turn the rotor away. The update from the PWM callback only works in open loop phase mode, so the off
+ * delay keeps the motor in that mode while the current is zero.
+ */
+static bool align(data *d, float phase, float side) {
 	VESC_IF->mc_set_current_off_delay(2.0);
-	const float from = d->align_phase;
+	const float start = phase - side * ALIGN_APPROACH;
+	float at = d->align_phase;
+	const bool direct = wrap_deg(phase - at) * side >= ALIGN_APPROACH;
+	if (!direct && fabsf(wrap_deg(start - at)) <= ALIGN_APPROACH) {
+		at = start;
+	}
 	d->align_phase = phase;
-	return hold(d, ALIGN_RAMP_TIME, 0.0, d->i_align, from, from) &&
-			hold(d, from != phase ? ALIGN_TURN_TIME : 0.0, d->i_align, d->i_align, from, phase) &&
+
+	return hold(d, ALIGN_RAMP_TIME, 0.0, d->i_align, at, at) &&
+			(direct || turn(d, &at, start)) &&
+			turn(d, &at, phase) &&
 			hold(d, ALIGN_HOLD_TIME, d->i_align, d->i_align, phase, phase);
 }
 
@@ -460,8 +523,10 @@ static void measure(data *d) {
 	d->n_settle = n_settle > MAX_SETTLE ? MAX_SETTLE : n_settle;
 
 	for (int rep = 0;rep < d->repeats;rep++) {
-		// Each repeat at another rotor position, which averages the slotting, cogging and the phases
-		const float phase_align = 360.0 * (float)rep / (float)d->repeats;
+		// Each repeat at another rotor position, which averages the slotting, cogging and the phases, see
+		// position, and approached from the other side, which cancels the friction, see align
+		const float phase_align = position(rep, d->repeats);
+		const float side = (rep & 1) ? -1.0 : 1.0;
 
 		for (int j = 0;j < d->n_dirs;j++) {
 			dir_t *a = &d->dir[j];
@@ -477,7 +542,7 @@ static void measure(data *d) {
 			a->ramp = n * d->dt;
 
 			// From the aligned d axis 90 degrees is the q axis and 180 degrees negative d
-			if (!align(d, phase_align) ||
+			if (!align(d, phase_align, side) ||
 					!run_profile(d, phase_align, phase_align + 90.0 + a->angle, a->amp, n, a->target, d->i_align)) {
 				return;
 			}

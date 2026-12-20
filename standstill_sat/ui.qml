@@ -83,7 +83,7 @@ Item {
                 }
                 Label { id: lbl4; text: "Align Current (A)"; tip: "Current that turns the d axis of the rotor to a known angle before each run. High enough to overcome friction and cogging." }
                 Param { label: lbl4; id: alignCurrent; from: 1; to: 1000; value: 10 }
-                Label { id: lbl5; text: "Repeats"; tip: "Runs at each angle that are averaged, each with the rotor at another position. One run takes about half a second, most of it aligning the rotor." }
+                Label { id: lbl5; text: "Repeats"; tip: "Runs at each angle that are averaged, each with the rotor at another position and aligned from the other side than the one before. An even number cancels the friction, and 4 or more the slots and the differences between the phases. One run takes about 0.7 seconds, most of it aligning the rotor." }
                 Param { label: lbl5; id: repeats; from: 1; to: 50; value: 5 }
                 Label { id: lbl7; text: "Measure Resistance"; tip: "Measures the resistance before the run, from the voltage at two DC currents up to half of the current, and uses it in place of the one in the configuration. The flux is the integral of the voltage less the resistance times the current, so the resistance of the motor as it is now, warm or cold, makes the map more accurate." }
                 CheckBox { id: measRes; checked: true }
