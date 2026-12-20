@@ -62,7 +62,7 @@
         ; The current controller lags with the time constant L / kp. Five of them leave under 1 % of the
         ; current.
         (var kp (conf-get 'foc-current-kp))
-        (var settle-ms (if (> kp 0) (* 5e-3 (/ (conf-get 'foc-motor-l) kp)) 2.0))
+        (var settle-ms (if (> kp 0) (* 0.005 (/ (conf-get 'foc-motor-l) kp)) 2.0))
         ; The resistance measurement sets the current without the motor current limit
         (var i-res (if (> align (* 0.5 current)) align (* 0.5 current)))
         (var i-lim (conf-get 'l-current-max))
