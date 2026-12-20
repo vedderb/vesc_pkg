@@ -31,7 +31,7 @@ With Measure Resistance on, the resistance is measured first and used in the int
 
 * **Start:** aligns the rotor and runs the triangles at each angle, repeated and averaged.
 * **Apply:** writes the measured motor configuration parameters and the saturation model, see below, to the motor configuration and the controller, after a dialog that lists them with the values now.
-* **Copy CSV:** copies all points, the information of each angle, the motor configuration parameters, the fitted model and the map on a grid to the clipboard.
+* **Copy CSV:** copies all points, the information of each angle, the motor configuration parameters, the fitted model, the fit with a floor of Lq when the firmware does not have it, and the map on a grid to the clipboard.
 
 The plots:
 
@@ -54,7 +54,7 @@ After a run a table shows the parameters of the motor configuration that do not 
 * **Current KP and KI:** L / tau and R / tau, as the detection sets them, with the time constant tau that the current controller has now, the configured L over Kp.
 * **Flux Linkage and Observer Gain:** not measured. At standstill the magnets induce no voltage, so the map only has the change of the flux with the current. The observer gain follows from the flux linkage.
 
-Apply writes the measured ones of these, and only those: the resistance only when it was measured, and the inductances and Kp only when both axes were. Kp and Ki keep the time constant of the current controller. With firmware 8.00 or later it also writes the saturation model below: the three saturation currents and the knee current, Id and Ix only when the d axis was measured, and the Observer, MTPA and Decoupling bits of the saturation compensation. The Current Controller Kp bit, the flux linkage, the MTPA mode and the other parameters stay as they are.
+Apply writes the measured ones of these, and only those: the resistance only when it was measured, and the inductances and Kp only when both axes were. Kp and Ki keep the time constant of the current controller. With firmware 8.00 or later it also writes the saturation model below: the three saturation currents and the knee current, the floor of Lq when the firmware has it, Id and Ix only when the d axis was measured, and the Observer, MTPA and Decoupling bits of the saturation compensation. The Current Controller Kp bit, the flux linkage, the MTPA mode and the other parameters stay as they are.
 
 The pole pairs need rotation too. The fitted model below has its own Lq0 and Ld0, the best fit over all currents, which can differ from the values at zero current.
 
@@ -85,6 +85,25 @@ The fit is by least squares. Lq0 and Ld0 are held at those that the firmware wil
 The summary under the status gives the parameters, the largest errors of the model at the measured points, and what matters for the firmware: how much torque the firmware MTPA formula with Lq - Ld of the model loses on the map, and the observer angle error with the inductance of the model along that MTPA path. It also gives how close the incremental inductances of the model are to those of the map along that path, and the bandwidth of the current controllers on the map with Kp of each axis from the incremental inductances of the model, next to that with the same Kp for both axes. That is the Current Controller Kp bit of the saturation compensation, which apply does not change.
 
 The incremental inductances are derivatives of the fit, so they are less accurate than the fluxes. On a test map where Lq stays flat until a knee, the model's Lqq was up to 14 % from the map, at the highest current, while the flux was within 4 %. Gain scheduling then kept the bandwidth within 0.96-1.14 times the tuned one, against 0.8-2.5 times without it. Without the knee current the model's Lqq was up to 42 % from the map there.
+
+### Floor of Lq
+
+A prototype of a floor that Lq falls towards instead of zero: a part of Lq0, Ll = floor * Lq0, that does not saturate, as the leakage of the slots and the end windings runs mostly in air. Only the rest, the iron part, saturates as above and changes with id:
+
+```
+Ll    = floor * Lq0
+Lq    = Ll + (Lq0 - Ll) / (1 + (sqrt(iq^2 + Ik^2) - Ik) / Iq + id / Ix)
+psi_f = psi_q - Ll * iq
+psi_d = psi_m + Ld * id - psi_f * (psi_f + (Lq0 - Ll) * iq) / (4 * (Lq0 - Ll) * Ix)
+```
+
+A floor of 0 is the model above. With a floor the knee current can reach Iq, where the iron flux levels off to a constant, as in iron that saturates through. Without the floor the incremental Lq of the model falls towards zero above the measured currents.
+
+The firmware does not have the floor yet. The package looks for it as foc_sat_lq_floor, a part of Lq0 shown in %. When the firmware has it, the fit includes it and Apply writes it. Otherwise the fit for Apply stays the one without it, and the summary adds what the fit with the floor would give against it, with its parameters in the CSV as floor_fit_*.
+
+The fit searches the floor in steps of 5 % and then 1 %, below the lowest Lq of the points, and keeps it when it is at least 5 % and lowers the flux residuals by at least 10 %. A floor fits any map a little better, taking up some of the noise, of the error of Lq0, or of a shape that differs from the model, so smaller gains are not kept. That takes the fit on a desktop from about 30 to about 140 ms.
+
+On test maps with a 40 % floor and the iron part with the shape of the saturated flux observer of [bldc PR 1033](https://github.com/vedderb/bldc/pull/1033), the fit found a floor of 22-32 %. Where the map reached Lq = 0.55 Lq0, the observer angle error fell from 0.6-0.9° to 0.2-0.3° and the error of the incremental Lq against the true one from 34 % to 10 %, and at 1.5 times the largest measured current it was 15-17 % low instead of 56 %. Where the map reached only Lq = 0.67 Lq0, it found the floor with 0.3 % noise on the map but not with 1 %. A floor under iron that saturates with a sharper knee, or as tanh, was found too low or not at all, as the knee of the model cannot follow those, and so was a floor that changes with id as much as the iron does. On test maps without a floor it kept none.
 
 ## Native Library
 

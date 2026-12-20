@@ -273,6 +273,13 @@ Item {
     property int satMtpa: 2
     property int satDecoupling: 4
     property int satKp: 8
+    // The floor of Lq as a part of Lq0, see lqAt. A proposed parameter that the firmware does not have yet.
+    property string floorParam: "foc_sat_lq_floor"
+    // The steps that the fit searches the floor in, the smallest floor that it keeps, and the share of the flux
+    // residuals without a floor that the ones with it have to stay below, see fitModelWith
+    property real floorStep: 0.05
+    property real floorMin: 0.05
+    property real floorGain: 0.9
 
     function satBits() {
         return mMcConf.hasParam("foc_sat_iq") && mMcConf.isParamBitfield("foc_sat_comp_mode") ?
@@ -288,7 +295,8 @@ Item {
         var inv = function(x) { return Math.abs(x) > 0.01 ? 1 / x : 0 }
         return {lq0: m.lq, ld0: m.ld, iqInv: inv(mMcConf.getParamDouble("foc_sat_iq")),
                 idInv: inv(mMcConf.getParamDouble("foc_sat_id")), ixInv: inv(mMcConf.getParamDouble("foc_sat_ix")),
-                ik: mMcConf.hasParam("foc_sat_ik") ? Math.max(mMcConf.getParamDouble("foc_sat_ik"), 0) : 0}
+                ik: mMcConf.hasParam("foc_sat_ik") ? Math.max(mMcConf.getParamDouble("foc_sat_ik"), 0) : 0,
+                floor: mMcConf.hasParam(floorParam) ? Math.min(Math.max(mMcConf.getParamDouble(floorParam), 0), 0.95) : 0}
     }
 
     // The angle in degrees from the q axis towards negative id of the d axis current id at current i
@@ -483,12 +491,24 @@ Item {
      * and with |iq| above the knee current Ik, below which Lq stays nearly flat, 1 / Ld grows linearly with
      * id, and the drop of the d axis flux with iq follows from the cross term of Lq, as the flux is
      * reciprocal: d psi-d / d iq = d psi-q / d id. The exact integral of that has a log, and the mean of
-     * psi-q^2 and psi-q * Lq0 * iq is within 4 % of it until Lq has halved. f holds Lq0, Ld0, Ik and the
-     * inverses of the currents, which are 0 when off. The denominators are limited, as beyond the measured
-     * currents they can reach zero.
+     * psi-q^2 and psi-q * Lq0 * iq is within 4 % of it until Lq has halved.
+     *
+     * With a floor only the iron part of Lq saturates: Lq0 less the leakage Ll = floor * Lq0, which stays.
+     * All of the above holds for the iron part, so that Lq and the incremental Lq fall towards Ll instead of
+     * zero, as they do when the iron is saturated through. Without the floor the incremental Lq falls towards
+     * zero at currents above the measured ones.
+     *
+     * f holds Lq0, Ld0, Ik, the floor and the inverses of the currents, which are 0 when off. The
+     * denominators are limited, as beyond the measured currents they can reach zero.
      */
     function lqAt(f, id, iq) {
-        return f.lq0 / Math.max(1 + kneeCurrent(f.ik, iq) * f.iqInv + id * f.ixInv, 0.5)
+        var ll = leakage(f)
+        return ll + (f.lq0 - ll) / Math.max(1 + kneeCurrent(f.ik, iq) * f.iqInv + id * f.ixInv, 0.5)
+    }
+
+    // The part of Lq that does not saturate, Ll
+    function leakage(f) {
+        return f.floor > 0 ? f.floor * f.lq0 : 0
     }
 
     // sqrt(iq^2 + Ik^2) - Ik, which is |iq| without the knee, and grows with iq^2 / (2 Ik) below it
@@ -500,8 +520,10 @@ Item {
         return f.ld0 / Math.max(1 + id * f.idInv, 0.5)
     }
 
+    // The drop of psi-d with iq, from the iron part of psi-q, as only that changes with id
     function crossD(f, psiQ, iq) {
-        return -psiQ * (psiQ + f.lq0 * iq) * f.ixInv / (4 * f.lq0)
+        var ll = leakage(f), lf0 = f.lq0 - ll, psiF = psiQ - ll * iq
+        return -psiF * (psiF + lf0 * iq) * f.ixInv / (4 * lf0)
     }
 
     // [psi-d, psi-q] of the model, with psi-d the change from the magnet flux
@@ -514,19 +536,21 @@ Item {
      * The incremental inductances of the model at id and iq, the change of the flux with the current, as the
      * firmware computes them, see foc_sat_update. The current controllers and HFI see these. They fall faster
      * with saturation than the apparent ones. Where a denominator is limited the inductance is constant.
-     * ldq is d psi-q / d id, which by reciprocity is about d psi-d / d iq.
+     * ldq is d psi-q / d id, which by reciprocity is about d psi-d / d iq. lf is the iron part of Lq, which
+     * is all of it without a floor.
      */
     function incModelAt(f, id, iq) {
         var ik = f.ik > 0 ? f.ik : 0
+        var ll = leakage(f), lf0 = f.lq0 - ll
         var u = kneeCurrent(ik, iq) + ik
         var dq = 1 + (u - ik) * f.iqInv + id * f.ixInv
         var dd = 1 + id * f.idInv
-        var lq = f.lq0 / Math.max(dq, 0.5), ld = f.ld0 / Math.max(dd, 0.5)
+        var lf = lf0 / Math.max(dq, 0.5), ld = f.ld0 / Math.max(dd, 0.5)
         var qLin = dq > 0.5
         var knee = ik > 0 ? ik * (u - ik) * f.iqInv / u : 0
-        var dlq = qLin ? -lq * f.ixInv / dq : 0
-        return {lqq: qLin ? lq * (1 + id * f.ixInv - knee) / dq : lq, ldq: iq * dlq,
-                ldd: (dd > 0.5 ? ld / dd : ld) - iq * iq * (2 * lq + f.lq0) * f.ixInv / (4 * f.lq0) * dlq}
+        var dlq = qLin ? -lf * f.ixInv / dq : 0
+        return {lqq: ll + (qLin ? lf * (1 + id * f.ixInv - knee) / dq : lf), ldq: iq * dlq,
+                ldd: (dd > 0.5 ? ld / dd : ld) - iq * iq * (2 * lf + lf0) * f.ixInv / (4 * lf0) * dlq}
     }
 
     // The incremental inductances of the map at id and iq, by central differences over h, which is about one bin
@@ -669,8 +693,23 @@ Item {
      * The weights turn the residuals into residuals of the flux. The lowest currents are left out, as the
      * flux over the current is noisy there. Ix is also fitted to the drop of the d axis flux alone, which by
      * reciprocity should agree.
+     *
+     * The fit is the one that the firmware can use. When the firmware has the saturation model but not its
+     * floor, the fit with the floor is in floorFit as well, or null when the floor does not fit clearly better,
+     * to show what the floor would give.
      */
     function fitModel() {
+        var withFloor = mMcConf.hasParam(floorParam) || !mMcConf.hasParam("foc_sat_iq")
+        var f = fitModelWith(withFloor)
+        if (f && !withFloor) {
+            var g = fitModelWith(true)
+            f.floorFit = g && g.floor > 0 ? g : null
+        }
+        return f
+    }
+
+    // The fit, with a floor of Lq when withFloor is true, see fitModel
+    function fitModelWith(withFloor) {
         var ext = extent()
         var m = motor()
         var s = ext.iMax
@@ -685,25 +724,31 @@ Item {
         var c = configParams()
         var measured = isFinite(c.l) && isFinite(c.dl)
         var f = {lq0: measured ? c.lq : m.lq, ld0: measured ? c.ld : m.ld, l0Measured: measured,
-                 iqInv: 0, idInv: 0, ixInv: 0, ik: 0, ixInvD: NaN, useD: useD}
+                 iqInv: 0, idInv: 0, ixInv: 0, ik: 0, floor: 0, ixInvD: NaN, useD: useD}
         if (!(f.lq0 > 0) || !(f.ld0 > 0)) {
             return null
         }
 
-        // For a knee current Ik, Lq0 / Lq - 1 is linear in 1 / Iq and 1 / Ix. Ik is searched for, up to 1.5 times
-        // the largest current, with that fit for each. It stays below 0.9 Iq, so that d psi-q / d iq stays
-        // positive at high current. A firmware with the saturation model but without the knee gets none.
+        // For a knee current Ik and a floor, the iron part of Lq0 over that of Lq, (Lq0 - Ll) / (Lq - Ll) - 1, is
+        // linear in 1 / Iq and 1 / Ix. Ik is searched for, up to 1.5 times the largest current, with that fit for
+        // each. It stays below Iq, so that the iron part of psi-q grows with iq at all currents, and without a
+        // floor below 0.9 Iq, so that d psi-q / d iq stays clear of zero at high current. With Ik = Iq the iron
+        // flux levels off to a constant, as in iron that saturates through. A firmware with the saturation model
+        // but without the knee gets none. The weights, with the cost over (Lq0 - Ll)^2, turn the residuals into
+        // residuals of the flux, so that the costs compare between floors.
         var qPts = pts.filter(function(p) { return p.iq > 0.1 * s && p.psiQ > 0 })
         if (qPts.length < 3) {
             return null
         }
-        var fitQ = function(ik) {
+        var fitQ = function(ik, floor) {
+            var ll = floor * f.lq0, lf0 = f.lq0 - ll
             var rows = qPts.map(function(p) {
                 var g = kneeCurrent(ik, p.iq)
-                return {x: useD ? [g / s, p.id / s] : [g / s], y: f.lq0 * p.iq / p.psiQ - 1, w: Math.pow(p.psiQ * p.psiQ / p.iq, 2)}
+                var psiF = p.psiQ - ll * p.iq
+                return {x: useD ? [g / s, p.id / s] : [g / s], y: lf0 * p.iq / psiF - 1, w: Math.pow(psiF * psiF / p.iq, 2)}
             })
             var cq = wls(rows)
-            if (!cq || ik * cq[0] / s >= 0.9) {
+            if (!cq || ik * cq[0] / s >= (floor > 0 ? 1 : 0.9)) {
                 return null
             }
             var cost = 0
@@ -711,23 +756,64 @@ Item {
                 var e = r.y - r.x[0] * cq[0] - (useD ? r.x[1] * cq[1] : 0)
                 cost += r.w * e * e
             })
-            return {cost: cost, ik: ik, iqInv: cq[0] / s, ixInv: useD ? cq[1] / s : 0}
+            return {cost: cost / (lf0 * lf0), ik: ik, floor: floor, iqInv: cq[0] / s, ixInv: useD ? cq[1] / s : 0}
         }
-        var best = fitQ(0)
-        if (mMcConf.hasParam("foc_sat_ik") || !mMcConf.hasParam("foc_sat_iq")) {
-            var better = function(r) {
-                if (r && (!best || r.cost < best.cost)) {
-                    best = r
+        var withKnee = mMcConf.hasParam("foc_sat_ik") || !mMcConf.hasParam("foc_sat_iq")
+        // Ik in steps of 1 % of the largest current and then of 0.1 %, or when coarse in steps of 5 % and then 1 %
+        var fitKnee = function(floor, coarse) {
+            var best = fitQ(0, floor)
+            if (withKnee) {
+                var better = function(r) {
+                    if (r && (!best || r.cost < best.cost)) {
+                        best = r
+                    }
+                }
+                var step = coarse ? 0.05 : 0.01
+                for (var k = 1; k * step <= 1.5 + 1e-9; k++) {
+                    better(fitQ(step * s * k, floor))
+                }
+                if (best && best.ik > 0) {
+                    var ik0 = best.ik
+                    var fine = coarse ? 0.01 * s : 0.001 * s
+                    var nFine = coarse ? 4 : 9
+                    for (k = -nFine; k <= nFine; k++) {
+                        better(fitQ(ik0 + fine * k, floor))
+                    }
                 }
             }
-            for (var k = 1; k <= 150; k++) {
-                better(fitQ(0.01 * s * k))
-            }
-            if (best && best.ik > 0) {
-                var ik0 = best.ik
-                for (k = -9; k <= 9; k++) {
-                    better(fitQ(ik0 + 0.001 * s * k))
+            return best
+        }
+        var best = fitKnee(0, false)
+
+        // The floor is searched for in steps of floorStep and then of a fifth of that, below the lowest Lq of the
+        // points, as their iron part has to stay, with the coarse knee search and then the fine one at the best.
+        // It is kept when it is at least floorMin and lowers the flux residuals by floorGain, as a floor fits
+        // anything a little better: some of the noise and of the error of Lq0, or a shape that is not the one
+        // of the model. A smaller floor changes little.
+        if (withFloor && best && best.iqInv > 0) {
+            var floorMax = 0.9
+            qPts.forEach(function(p) { floorMax = Math.min(floorMax, 0.95 * p.psiQ / (p.iq * f.lq0)) })
+            var top = null
+            var higher = function(r) {
+                if (r && r.iqInv > 0 && (!top || r.cost < top.cost)) {
+                    top = r
                 }
+            }
+            for (var fl = floorStep; fl < floorMax; fl += floorStep) {
+                higher(fitKnee(fl, true))
+            }
+            if (top) {
+                var fl0 = top.floor
+                for (var j = -4; j <= 4; j++) {
+                    var x = fl0 + 0.2 * floorStep * j
+                    if (j !== 0 && x > 0 && x < floorMax) {
+                        higher(fitKnee(x, true))
+                    }
+                }
+                top = fitKnee(top.floor, false)
+            }
+            if (top && top.iqInv > 0 && top.floor >= floorMin && top.cost < floorGain * best.cost) {
+                best = top
             }
         }
         if (!best) {
@@ -736,6 +822,7 @@ Item {
         f.iqInv = best.iqInv
         f.ixInv = best.ixInv
         f.ik = best.iqInv > 0 ? best.ik : 0
+        f.floor = best.iqInv > 0 ? best.floor : 0
 
         if (useD) {
             var rows = []
@@ -755,7 +842,7 @@ Item {
             var num = 0, den = 0
             pts.forEach(function(p) {
                 if (p.iq > 0.1 * s) {
-                    var g = -p.psiQ * (p.psiQ + f.lq0 * p.iq) / (4 * f.lq0)
+                    var g = crossD({lq0: f.lq0, floor: f.floor, ixInv: 1}, p.psiQ, p.iq)
                     var r2 = p.psiD - ldAt(f, p.id) * p.id
                     num += r2 * g
                     den += g * g
@@ -856,7 +943,8 @@ Item {
         if (!f) {
             return points.length > 0 ? "The model could not be fitted to these points." : ""
         }
-        var s = "Saturation model: Iq " + satCurrent(f.iqInv) + (f.ik > 0 ? " above the knee at Ik " + f.ik.toFixed(0) + " A" : " without a knee")
+        var s = "Saturation model: Iq " + satCurrent(f.iqInv) + (f.ik > 0 ? " above the knee at Ik " + f.ik.toFixed(0) + " A" : " without a knee") +
+                floorText(f)
         if (f.useD) {
             s += ", Ix " + satCurrent(f.ixInv) + " (from the drop of ψd alone " + satCurrent(f.ixInvD) + "), Id " + satCurrent(f.idInv)
         } else {
@@ -881,6 +969,40 @@ Item {
                     (isFinite(f.bwSched.d[0]) ? " and " + rangeText(f.bwSched.d) + " on d" : "") +
                     ", against " + rangeText(f.bwFixed.q) + (isFinite(f.bwFixed.d[0]) ? " and " + rangeText(f.bwFixed.d) : "") +
                     " with the same Kp for both axes."
+        }
+        if (f.floorFit !== undefined) {
+            s += "\n\n" + floorFitText(f, f.floorFit)
+        }
+        return s
+    }
+
+    function floorText(f) {
+        return f.floor > 0 ? ", Lq falling towards " + (f.floor * 100).toFixed(0) + " % of Lq0 (" + (f.floor * f.lq0 * 1e6).toFixed(1) + " µH)" : ""
+    }
+
+    // What the floor of Lq would give, which this firmware does not have, against the fit without it
+    function floorFitText(f, g) {
+        if (!g) {
+            return "A floor of Lq, which this firmware does not have, does not fit these points clearly better."
+        }
+        var pct = function(x) { return (x * 100).toFixed(1) + " %" }
+        var deg = function(x) { return x.toFixed(1) + "°" }
+        var s = "With a floor of Lq, which this firmware does not have: Iq " + satCurrent(g.iqInv) +
+                (g.ik > 0 ? " above the knee at Ik " + g.ik.toFixed(0) + " A" : " without a knee") + floorText(g) +
+                (g.useD ? ", Ix " + satCurrent(g.ixInv) : "") + "."
+        // Only what differs as shown
+        var parts = []
+        var compare = function(text, a, b, show) {
+            if (isFinite(a) && isFinite(b) && show(a) !== show(b)) {
+                parts.push(text + show(a) + " instead of " + show(b))
+            }
+        }
+        compare("largest error on ψq ", g.errQ, f.errQ, pct)
+        compare("incremental Lq on the MTPA path off from the map by up to ", g.incErrQ, f.incErrQ, pct)
+        compare("observer angle off by up to ", g.err, f.err, deg)
+        compare("MTPA torque up to ", g.loss, f.loss, function(x) { return pct(x) + " below the best" })
+        if (parts.length > 0) {
+            s += " Against the model without it: " + parts.join(", ") + "."
         }
         return s
     }
@@ -949,7 +1071,8 @@ Item {
     /*
      * The parameters that the measurement gives, as [name, value, scale, unit, enum], only those that were
      * measured. With the fit also the saturation model, when the firmware has it: the three currents, the knee
-     * current, and its use for the observer, MTPA and the decoupling in the saturation compensation bits. Its
+     * current, the floor of Lq when the firmware has that, and its use for the observer, MTPA and the
+     * decoupling in the saturation compensation bits. Its
      * use for the current controller Kp stays as it is. The fit holds Lq0 and Ld0 at those that the firmware
      * will use. Without the d axis only Iq and the knee are fitted, and Id and Ix stay as they are.
      */
@@ -961,6 +1084,9 @@ Item {
             list.push(["foc_sat_iq", iqSat, 1, "A"])
             if (mMcConf.hasParam("foc_sat_ik")) {
                 list.push(["foc_sat_ik", iqSat > 0 ? Math.min(f.ik, 3000) : 0, 1, "A"])
+            }
+            if (mMcConf.hasParam(floorParam)) {
+                list.push([floorParam, iqSat > 0 ? f.floor : 0, 100, "%"])
             }
             if (f.useD) {
                 list.push(["foc_sat_id", satAmps(f.idInv, false), 1, "A"])
@@ -1422,7 +1548,14 @@ Item {
             var inv = function(x) { return Math.abs(x) < 1e-9 ? 0 : 1 / x }
             res += "\nlq0," + fit.lq0 + "\nld0," + fit.ld0 + "\niq_sat," + inv(fit.iqInv) + "\niq_knee," + fit.ik + "\nid_sat," + inv(fit.idInv) +
                     "\nix," + inv(fit.ixInv) + "\nix_from_psi_d," + inv(fit.ixInvD) + "\nerr_psi_q," + fit.errQ + "\nerr_psi_d," + fit.errD +
-                    "\nmtpa_loss," + fit.loss + "\nobserver_err_deg," + fit.err + "\n"
+                    "\nmtpa_loss," + fit.loss + "\nobserver_err_deg," + fit.err + "\nlq_floor," + fit.floor + "\n"
+            var g = fit.floorFit
+            if (g) {
+                // The fit with a floor of Lq, which the firmware does not have
+                res += "\nfloor_fit_lq_floor," + g.floor + "\nfloor_fit_iq_sat," + inv(g.iqInv) + "\nfloor_fit_iq_knee," + g.ik +
+                        "\nfloor_fit_id_sat," + inv(g.idInv) + "\nfloor_fit_ix," + inv(g.ixInv) + "\nfloor_fit_err_psi_q," + g.errQ +
+                        "\nfloor_fit_err_psi_d," + g.errD + "\nfloor_fit_mtpa_loss," + g.loss + "\nfloor_fit_observer_err_deg," + g.err + "\n"
+            }
         }
 
         // The map on a grid, with psi_d the change from the magnet flux, empty outside of the measured range
