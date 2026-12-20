@@ -28,6 +28,7 @@ With Measure Resistance on, the resistance is measured first and used in the int
 ## UI
 
 * **Start:** aligns the rotor and runs the triangles at each angle, repeated and averaged.
+* **Apply:** writes the measured motor configuration parameters, see below, to the motor configuration and the controller, after a dialog that lists them with the values now.
 * **Copy CSV:** copies all points, the information of each angle, the motor configuration parameters, the fitted model and the map on a grid to the clipboard.
 
 The plots:
@@ -49,6 +50,8 @@ After a run a table shows the parameters of the motor configuration that do not 
 * **Motor Inductance and Inductance Difference:** (Ld + Lq) / 2 and Lq - Ld at zero current, as in the configuration. Each is the slope at zero of a cubic through zero, fitted to the flux on its axis for both polarities up to 30 % of the largest current. The even term takes up the asymmetry of the d axis, where positive id saturates the iron that the magnets already load. In the simulation that was within 0.5 % of the true value with the exact resistance. The motor detection measures the inductance with short voltage pulses, at a higher frequency, where eddy currents in the iron can make it lower than here.
 * **Current KP and KI:** L / tau and R / tau, as the detection sets them, with the time constant tau that the current controller has now, the configured L over Kp.
 * **Flux Linkage and Observer Gain:** not measured. At standstill the magnets induce no voltage, so the map only has the change of the flux with the current. The observer gain follows from the flux linkage.
+
+Apply writes the measured ones of these, and only those: the resistance only when it was measured, and the inductances and Kp only when both axes were. Kp and Ki keep the time constant of the current controller. The flux linkage and the other parameters stay as they are.
 
 The pole pairs need rotation too. The fitted model below has its own Lq0 and Ld0, the best fit over all currents, which can differ from the values at zero current.
 

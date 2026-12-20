@@ -18,6 +18,8 @@ Item {
     property var info: null
     property var fit: null
     property var resMeas: null
+    // The parameters that apply writes, from the last measurement
+    property var configChanges: []
     property bool running: false
     property bool failed: false
     property var plotColors: ["#4fc3f7", "#81c784", "#ffb74d", "#e57373", "#ba68c8", "#fff176", "#4db6ac", "#f06292"]
@@ -105,6 +107,17 @@ Item {
 
                 Button {
                     Layout.fillWidth: true
+                    text: "Apply"
+                    enabled: !running && configChanges.length > 0
+                    onClicked: applyDialog.open()
+                    hoverEnabled: true
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Writes the measured resistance, inductances and current controller gains to the motor configuration"
+                    ToolTip.delay: 300
+                }
+
+                Button {
+                    Layout.fillWidth: true
                     text: "Copy CSV"
                     enabled: points.length > 0
                     onClicked: {
@@ -172,6 +185,27 @@ Item {
 
     TextEdit { id: clip; visible: false }
 
+    Dialog {
+        id: applyDialog
+        title: "Write to the Motor Configuration"
+        modal: true
+        focus: true
+        width: Math.min(container.width - 20, 520)
+        x: (container.width - width) / 2
+        y: Math.max(0, (container.height - height) / 2)
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        Text {
+            width: parent.width
+            color: textColor
+            wrapMode: Text.WordWrap
+            textFormat: Text.RichText
+            text: changesText(configChanges)
+        }
+
+        onAccepted: applyConfig(configChanges)
+    }
+
     function sendCode(str) {
         mCommands.sendCustomAppData(str + "\0")
     }
@@ -182,6 +216,7 @@ Item {
         info = null
         fit = null
         resMeas = null
+        configChanges = []
         fitInfo.text = ""
         configInfo.text = ""
         running = true
@@ -708,6 +743,36 @@ Item {
         return res
     }
 
+    // The parameters that the measurement gives, as [name, value, scale, unit], only those that were measured
+    function changesFrom(c) {
+        var list = [["foc_motor_r", c.r, 1e3, "mΩ"], ["foc_motor_l", c.l, 1e6, "µH"], ["foc_motor_ld_lq_diff", c.dl, 1e6, "µH"],
+                    ["foc_current_kp", c.kp, 1, ""], ["foc_current_ki", c.ki, 1, ""]]
+        return list.filter(function(p) { return isFinite(p[1]) })
+    }
+
+    function changesText(changes) {
+        var s = "<table cellpadding='3'><tr><th align='left'>Parameter</th><th align='right'>Now</th><th align='right'>New</th></tr>"
+        changes.forEach(function(p) {
+            var n = mMcConf.getLongName(p[0])
+            s += "<tr><td>" + (n ? n : p[0]) + "</td><td align='right'>" + (mMcConf.getParamDouble(p[0]) * p[2]).toPrecision(4) + " " + p[3] +
+                    "</td><td align='right'>" + (p[1] * p[2]).toPrecision(4) + " " + p[3] + "</td></tr>"
+        })
+        return s + "</table><p>The motor configuration is written to the controller, as with the write button. The flux linkage " +
+                "and the other parameters stay as they are.</p>"
+    }
+
+    // Writes the measured parameters to the motor configuration, and the controller
+    function applyConfig(changes) {
+        changes.forEach(function(p) {
+            mMcConf.updateParamDouble(p[0], p[1], null)
+        })
+        mCommands.setMcconf(true)
+        configInfo.text = configText(configParams())
+        fitInfo.text = fitText(fit)
+        plot.requestPaint()
+        status.text = "Wrote " + changes.length + " parameters to the motor configuration"
+    }
+
     function configText(c) {
         if (!resMeas && points.length === 0) {
             return ""
@@ -1142,7 +1207,9 @@ Item {
                 }
                 fit = fitModel()
                 fitInfo.text = fitText(fit)
-                configInfo.text = configText(configParams())
+                var cp = configParams()
+                configInfo.text = configText(cp)
+                configChanges = changesFrom(cp)
                 plot.requestPaint()
             }
         }
