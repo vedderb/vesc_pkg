@@ -114,29 +114,49 @@ static void set_currents(data *d, float id, float iq) {
 	VESC_IF->mc_set_current_off_delay(2.0 * d->t_pulse);
 }
 
+/*
+ * Waits for seconds, or returns false as soon as it is stopped or faults. Sleeps rather than spinning
+ * as timer_sleep does, which held LispBM, one priority lower, for a whole sweep, so that a stop was only
+ * read after it.
+ */
+static bool wait_for(data *d, float seconds) {
+	const uint32_t start = VESC_IF->timer_time_now();
+	while (VESC_IF->timer_seconds_elapsed_since(start) < seconds) {
+		if (aborted(d)) {
+			return false;
+		}
+		VESC_IF->sleep_us(100);
+	}
+	return true;
+}
+
 static bool pulse(data *d, float id, float iq, sums_t *m, float *acc) {
 	// A step of the torque from one direction to the other shakes the motor
 	if (iq * d->iq_now <= 0.0) {
 		for (int i = 1;i < 10;i++) {
 			set_currents(d, d->id_now + (id - d->id_now) * i / 10.0, d->iq_now + (iq - d->iq_now) * i / 10.0);
-			VESC_IF->timer_sleep(REVERSE_RAMP_TIME / 10.0);
+			if (!wait_for(d, REVERSE_RAMP_TIME / 10.0)) {
+				return false;
+			}
 		}
 	}
 	d->id_now = id;
 	d->iq_now = iq;
 	set_currents(d, id, iq);
-	VESC_IF->timer_sleep(d->t_settle);
+	if (!wait_for(d, d->t_settle)) {
+		return false;
+	}
 
 	d->s = (sums_t){0};
 	d->s.v_in_min = 1e9;
 	const uint32_t start = VESC_IF->timer_time_now();
 	d->sampling = true;
-	VESC_IF->timer_sleep(d->t_pulse - d->t_settle);
+	const bool done = wait_for(d, d->t_pulse - d->t_settle);
 	d->sampling = false;
 	const float time = VESC_IF->timer_seconds_elapsed_since(start);
 
 	const sums_t s = d->s;
-	if (s.n < 10 || aborted(d)) {
+	if (!done || s.n < 10 || aborted(d)) {
 		return false;
 	}
 

@@ -51,6 +51,13 @@
 (defun run (currents a-start erpm a-end a-step pairs pulse-ms search load) {
         (setq stop-req nil)
         (setq hold-stop nil)
+        ; Above the sensorless ERPM the encoder and Hall modes switch to the observer, which turns its frame
+        ; so that psi-q is its own inductance times iq. The fluxes would then show the observer and not the
+        ; motor, so both thresholds are raised above the speed for the run and set back at the end.
+        (var sl (conf-get 'foc-sl-erpm))
+        (var sl-start (conf-get 'foc-sl-erpm-start))
+        (conf-set 'foc-sl-erpm (+ sl (* 2 (abs erpm))))
+        (conf-set 'foc-sl-erpm-start (+ sl-start (* 2 (abs erpm))))
         (if (>= load 0) (spawn hold-speed load erpm))
         (var start a-start)
         (var ind 0)
@@ -82,6 +89,8 @@
                 (setq ind (+ ind 1))
         })
         (setq hold-stop t)
+        (conf-set 'foc-sl-erpm sl)
+        (conf-set 'foc-sl-erpm-start sl-start)
         (send-data "done")
 })
 

@@ -15,6 +15,9 @@ Item {
     property ConfigParams mMcConf: VescIf.mcConfig()
     property var points: []
     property real lambdaMeas: -1
+    property var fit: null
+    // The parameters that apply writes, from the last measurement
+    property var configChanges: []
     property bool running: false
     property bool failed: false
     property var plotColors: ["#4fc3f7", "#81c784", "#ffb74d", "#e57373", "#ba68c8", "#fff176", "#4db6ac", "#f06292"]
@@ -45,6 +48,9 @@ Item {
     Component.onCompleted: {
         current.value = Math.round(mMcConf.getParamDouble("l_current_max") * 0.8)
     }
+
+    // The d axis current levels of the plots, as fractions of the largest that was measured
+    property var levels: [0, 0.25, 0.5, 0.75]
 
     // Scrolls when there is no room for the plot, such as in portrait on a phone
     ScrollView {
@@ -137,6 +143,17 @@ Item {
 
                 Button {
                     Layout.fillWidth: true
+                    text: "Apply"
+                    enabled: !running && configChanges.length > 0
+                    onClicked: applyDialog.open()
+                    hoverEnabled: true
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Writes the fitted inductances, current controller Kp and saturation model to the motor configuration"
+                    ToolTip.delay: 300
+                }
+
+                Button {
+                    Layout.fillWidth: true
                     text: "Copy CSV"
                     enabled: points.length > 0
                     onClicked: {
@@ -168,13 +185,34 @@ Item {
                       "by itself and must be free to spin."
             }
 
+            Text {
+                id: fitInfo
+                Layout.fillWidth: true
+                visible: text !== ""
+                color: textColor
+                wrapMode: Text.WordWrap
+            }
+
+            Text {
+                id: configInfo
+                Layout.fillWidth: true
+                visible: text !== ""
+                color: textColor
+                wrapMode: Text.WordWrap
+                textFormat: Text.RichText
+            }
+
             TabBar {
                 id: tabs
                 Layout.fillWidth: true
                 TabButton { text: "Torque" }
-                TabButton { text: "MTPA Angle" }
-                TabButton { text: "Flux D" }
                 TabButton { text: "Flux Q" }
+                TabButton { text: "Flux D" }
+                TabButton { text: "Inductance" }
+                TabButton { text: "MTPA Angle" }
+                TabButton { text: "Observer" }
+                TabButton { text: "Model" }
+                TabButton { text: "Incremental" }
                 onCurrentIndexChanged: plot.requestPaint()
             }
 
@@ -189,13 +227,34 @@ Item {
                     var ctx = getContext("2d")
                     ctx.reset()
                     var p = plotData(tabs.currentIndex)
-                    drawPlot(ctx, width, height, p.series, p.xLabel, p.yLabel, p.note, tabs.currentIndex < 2)
+                    drawPlot(ctx, width, height, p.series, p.xLabel, p.yLabel, p.note, p.fromZero)
                 }
             }
         }
     }
 
     TextEdit { id: clip; visible: false }
+
+    Dialog {
+        id: applyDialog
+        title: "Write to the Motor Configuration"
+        modal: true
+        focus: true
+        width: Math.min(container.width - 20, 520)
+        x: (container.width - width) / 2
+        y: Math.max(0, (container.height - height) / 2)
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        Text {
+            width: parent.width
+            color: textColor
+            wrapMode: Text.WordWrap
+            textFormat: Text.RichText
+            text: changesText(configChanges)
+        }
+
+        onAccepted: applyConfig(configChanges)
+    }
 
     function sendCode(str) {
         mCommands.sendCustomAppData(str + "\0")
@@ -204,6 +263,10 @@ Item {
     function start(currents) {
         points = []
         lambdaMeas = -1
+        fit = null
+        configChanges = []
+        fitInfo.text = ""
+        configInfo.text = ""
         running = true
         failed = false
         plot.requestPaint()
@@ -218,8 +281,14 @@ Item {
     function motor() {
         var l = mMcConf.getParamDouble("foc_motor_l")
         var dl = mMcConf.getParamDouble("foc_motor_ld_lq_diff")
+        var lambda = mMcConf.getParamDouble("foc_motor_flux_linkage")
         return {
-            lambda: mMcConf.getParamDouble("foc_motor_flux_linkage"),
+            lambda: lambda,
+            // The flux linkage that the d axis flux of the map is the change from: psi-d at zero current from
+            // the fit, as the configured one can differ from it, which would show in the apparent Ld
+            psiM: fit && fit.useD ? fit.lambda : lambda,
+            pp: mMcConf.getParamInt("si_motor_poles") / 2,
+            l: l,
             ld: l - 0.5 * dl,
             lq: l + 0.5 * dl,
             dl: dl
@@ -229,11 +298,699 @@ Item {
     // The angle in degrees that the firmware MTPA uses at current i, from the q axis
     function formulaAngle(i) {
         var m = motor()
-        if (m.dl === 0 || i <= 0) {
+        if (i <= 0) {
             return 0
         }
-        var s = (Math.sqrt(m.lambda * m.lambda + 8 * m.dl * m.dl * i * i) - m.lambda) / (4 * m.dl * i)
-        return Math.asin(Math.min(s, 1)) * 180 / Math.PI
+        // With the saturation model the firmware runs the formula with Lq - Ld of the model, also without
+        // saliency at zero current
+        var cm = configModel(satMtpa)
+        return cm ? modelMtpaAngle(cm, m.lambda, i) : idToAngle(mtpaFormula(m.lambda, m.dl, i), i)
+    }
+
+    // The d axis current of the firmware MTPA formula at current i, with dl = Lq - Ld, as the firmware computes
+    // it: (lambda - sqrt(lambda^2 + 8 * dl^2 * i^2)) / (4 * dl), without the division by dl, so that it goes to
+    // zero with dl
+    function mtpaFormula(lambda, dl, i) {
+        var rootSum = lambda + Math.sqrt(lambda * lambda + 8 * dl * dl * i * i)
+        return rootSum > 1e-9 ? -2 * dl * i * i / rootSum : 0
+    }
+
+    // The angle in degrees from the q axis towards negative id of the d axis current id at current i
+    function idToAngle(id, i) {
+        return Math.asin(Math.max(-1, Math.min(1, -id / i))) * 180 / Math.PI
+    }
+
+    // The bits of the saturation compensation: what uses the saturation model in the firmware
+    property int satObserver: 1
+    property int satMtpa: 2
+    property int satDecoupling: 4
+    property int satKp: 8
+
+    function satBits() {
+        return mMcConf.hasParam("foc_sat_iq") && mMcConf.isParamBitfield("foc_sat_comp_mode") ?
+                    mMcConf.getParamInt("foc_sat_comp_mode") : 0
+    }
+
+    // The saturation model in the configuration, when the firmware uses it for bit, or null
+    function configModel(bit) {
+        if (!(satBits() & bit)) {
+            return null
+        }
+        var m = motor()
+        var inv = function(x) { return Math.abs(x) > 0.01 ? 1 / x : 0 }
+        return {lq0: m.lq, ld0: m.ld, iqInv: inv(mMcConf.getParamDouble("foc_sat_iq")),
+                idInv: inv(mMcConf.getParamDouble("foc_sat_id")), ixInv: inv(mMcConf.getParamDouble("foc_sat_ix")),
+                ik: mMcConf.hasParam("foc_sat_ik") ? Math.max(mMcConf.getParamDouble("foc_sat_ik"), 0) : 0}
+    }
+
+    /*
+     * The saturation model of the firmware with three currents and a knee: 1 / Lq grows linearly with id, and
+     * with |iq| above the knee current Ik, below which Lq stays nearly flat, 1 / Ld grows linearly with id, and
+     * the drop of the d axis flux with iq follows from the cross term of Lq, as the flux is reciprocal:
+     * d psi-d / d iq = d psi-q / d id. The exact integral of that has a log, and the mean of psi-q^2 and
+     * psi-q * Lq0 * iq is within 4 % of it until Lq has halved.
+     *
+     * f holds Lq0, Ld0, Ik and the inverses of the currents, which are 0 when off. The denominators are
+     * limited, as beyond the measured currents they can reach zero.
+     */
+    function lqAt(f, id, iq) {
+        return f.lq0 / Math.max(1 + kneeCurrent(f.ik, iq) * f.iqInv + id * f.ixInv, 0.5)
+    }
+
+    // sqrt(iq^2 + Ik^2) - Ik, which is |iq| without the knee, and grows with iq^2 / (2 Ik) below it
+    function kneeCurrent(ik, iq) {
+        return ik > 0 ? Math.sqrt(iq * iq + ik * ik) - ik : Math.abs(iq)
+    }
+
+    function ldAt(f, id) {
+        return f.ld0 / Math.max(1 + id * f.idInv, 0.5)
+    }
+
+    function crossD(f, psiQ, iq) {
+        return -psiQ * (psiQ + f.lq0 * iq) * f.ixInv / (4 * f.lq0)
+    }
+
+    // [psi-d, psi-q] of the model, with psi-d the change from the flux linkage
+    function modelAt(f, id, iq) {
+        var psiQ = lqAt(f, id, iq) * iq
+        return [ldAt(f, id) * id + crossD(f, psiQ, iq), psiQ]
+    }
+
+    /*
+     * The MTPA angle that the firmware would run at current i with the model: its MTPA formula, with Lq - Ld
+     * of the model at the measured currents, every control cycle. That settles where the formula gives the
+     * current it was evaluated at, which is iterated to here. Each step leaves a fraction of the error that
+     * saturation keeps well below one.
+     */
+    function modelMtpaAngle(f, lambda, i) {
+        var id = 0
+        for (var k = 0; k < 50; k++) {
+            var iq = Math.sqrt(Math.max(i * i - id * id, 0))
+            var next = mtpaFormula(lambda, lqAt(f, id, iq) - ldAt(f, id), i)
+            var done = Math.abs(next - id) < 1e-4 * i
+            id = next
+            if (done) {
+                break
+            }
+        }
+        return idToAngle(id, i)
+    }
+
+    /*
+     * The incremental inductances of the model at id and iq, the change of the flux with the current, as the
+     * firmware computes them, see foc_sat_update. The current controllers and HFI see these. They fall faster
+     * with saturation than the apparent ones. Where a denominator is limited the inductance is constant.
+     * ldq is d psi-q / d id, which by reciprocity is about d psi-d / d iq.
+     */
+    function incModelAt(f, id, iq) {
+        var ik = f.ik > 0 ? f.ik : 0
+        var u = kneeCurrent(ik, iq) + ik
+        var dq = 1 + (u - ik) * f.iqInv + id * f.ixInv
+        var dd = 1 + id * f.idInv
+        var lq = f.lq0 / Math.max(dq, 0.5), ld = f.ld0 / Math.max(dd, 0.5)
+        var qLin = dq > 0.5
+        var knee = ik > 0 ? ik * (u - ik) * f.iqInv / u : 0
+        var dlq = qLin ? -lq * f.ixInv / dq : 0
+        return {lqq: qLin ? lq * (1 + id * f.ixInv - knee) / dq : lq, ldq: iq * dlq,
+                ldd: (dd > 0.5 ? ld / dd : ld) - iq * iq * (2 * lq + f.lq0) * f.ixInv / (4 * f.lq0) * dlq}
+    }
+
+    // The inductance that the firmware observer uses at id and iq: the q axis inductance of the saturation
+    // model when it is configured, or else the one between Ld and Lq with the angle of the current
+    function firmwareL(m, id, iq) {
+        var cm = configModel(satObserver)
+        if (cm) {
+            return lqAt(cm, id, iq)
+        }
+        var l = m.l
+        if (m.dl !== 0 && (Math.abs(id) > 0.1 || Math.abs(iq) > 0.1)) {
+            l = l - m.dl / 2 + m.dl * iq * iq / (id * id + iq * iq)
+        }
+        return l
+    }
+
+    function avg(list, key) {
+        return list.reduce(function(s, x) { return s + x[key] }, 0) / list.length
+    }
+
+    /*
+     * The measured rays of the map, one for each commanded angle at the mean measured angle of its points,
+     * from the q axis towards negative id, sorted by that angle. Each holds the change of the d axis flux from
+     * the flux linkage of the map, psiM, and the q axis flux against the current.
+     */
+    function buildRays() {
+        var m = motor()
+        var byAngle = {}
+        points.forEach(function(p) {
+            if (!atLimit(p)) {
+                byAngle[p.angle] = (byAngle[p.angle] || []).concat([p])
+            }
+        })
+        return Object.keys(byAngle).map(function(key) {
+            var l = byAngle[key].sort(function(a, b) { return a.mi - b.mi })
+            return {angle: avg(l, "ma"), pts: [{r: 0, psiD: 0, psiQ: 0}].concat(l.map(function(p) {
+                return {r: p.mi, psiD: p.pd - m.psiM, psiQ: p.pq}
+            }))}
+        }).sort(function(a, b) { return a.angle - b.angle })
+    }
+
+    // [psi-d, psi-q] on a ray at current r, linear between the points, or null beyond the measured current
+    function rayAt(ray, r) {
+        var pts = ray.pts
+        for (var k = 1; k < pts.length; k++) {
+            if (r <= pts[k].r) {
+                var span = pts[k].r - pts[k - 1].r
+                var f = span > 0 ? (r - pts[k - 1].r) / span : 1
+                return [pts[k - 1].psiD + f * (pts[k].psiD - pts[k - 1].psiD),
+                        pts[k - 1].psiQ + f * (pts[k].psiQ - pts[k - 1].psiQ)]
+            }
+        }
+        return null
+    }
+
+    /*
+     * [psi-d, psi-q] at id and iq, with psi-d the change from psiM, or null outside of the measured map.
+     * Linear along each ray and Catmull-Rom between the rays, which are about evenly spaced.
+     */
+    function mapAt(rays, id, iq) {
+        if (iq < 0) {
+            var m = mapAt(rays, id, -iq)
+            return m ? [m[0], -m[1]] : null
+        }
+
+        var r = Math.sqrt(id * id + iq * iq)
+        if (r < 1e-9) {
+            return [0, 0]
+        }
+
+        var a = Math.atan2(-id, iq) * 180 / Math.PI
+        var n = rays.length
+        if (n === 0) {
+            return null
+        }
+        if (n === 1 || a <= rays[0].angle || a >= rays[n - 1].angle) {
+            var end = Math.abs(a - rays[0].angle) < 1e-6 ? rays[0] : (Math.abs(a - rays[n - 1].angle) < 1e-6 ? rays[n - 1] : null)
+            return end ? rayAt(end, r) : null
+        }
+
+        var k = 0
+        while (k < n - 2 && a > rays[k + 1].angle) {
+            k++
+        }
+        var p1 = rayAt(rays[k], r)
+        var p2 = rayAt(rays[k + 1], r)
+        if (!p1 || !p2) {
+            return null
+        }
+        var p0 = k > 0 ? rayAt(rays[k - 1], r) : null
+        var p3 = k + 2 < n ? rayAt(rays[k + 2], r) : null
+        // At the ends, and where a neighbour does not reach this current, the line is extended
+        if (!p0) {
+            p0 = [2 * p1[0] - p2[0], 2 * p1[1] - p2[1]]
+        }
+        if (!p3) {
+            p3 = [2 * p2[0] - p1[0], 2 * p2[1] - p1[1]]
+        }
+
+        var t = (a - rays[k].angle) / (rays[k + 1].angle - rays[k].angle)
+        var res = []
+        for (var c = 0; c < 2; c++) {
+            res.push(0.5 * (2 * p1[c] + (p2[c] - p0[c]) * t + (2 * p0[c] - 5 * p1[c] + 4 * p2[c] - p3[c]) * t * t +
+                            (3 * p1[c] - p0[c] - 3 * p2[c] + p3[c]) * t * t * t))
+        }
+        return res
+    }
+
+    // The largest current and the largest negative d axis current below the voltage limit
+    function extent() {
+        var iMax = 0, dMax = 0
+        points.forEach(function(p) {
+            if (!atLimit(p)) {
+                iMax = Math.max(iMax, p.mi)
+                dMax = Math.max(dMax, -p.id)
+            }
+        })
+        return {iMax: iMax, dMax: dMax}
+    }
+
+    // Torque from the map at current i and angle a from the q axis towards negative id, with cross saturation
+    function torqueAt(rays, m, i, a) {
+        var id = -i * Math.sin(a * Math.PI / 180)
+        var iq = i * Math.cos(a * Math.PI / 180)
+        var p = mapAt(rays, id, iq)
+        if (!p) {
+            return NaN
+        }
+        return 1.5 * m.pp * ((m.psiM + p[0]) * iq - p[1] * id)
+    }
+
+    // The angle of the highest torque at current i, within the angles where the map reaches that current
+    function bestAngle(rays, m, i) {
+        var best = {angle: NaN, torque: -Infinity, limited: false}
+        var last = NaN
+        for (var a = -30; a <= 90; a += 0.25) {
+            var t = torqueAt(rays, m, i, a)
+            if (!isFinite(t)) {
+                if (isFinite(last)) {
+                    break
+                }
+                continue
+            }
+            last = a
+            if (t > best.torque) {
+                best = {angle: a, torque: t, limited: false}
+            }
+        }
+        // At the end of the measured angles the maximum may be beyond them
+        best.limited = best.angle === last && last < 90
+        return best
+    }
+
+    // The incremental inductances of the map at id and iq, by central differences over h, which is about the
+    // step between the currents, and one-sided at the edge of the map. Null outside of it.
+    function incMapAt(rays, id, iq, h) {
+        var c = mapAt(rays, id, iq)
+        if (!c) {
+            return null
+        }
+        var diff = function(plus, minus, comp) {
+            if (plus && minus) {
+                return (plus[comp] - minus[comp]) / (2 * h)
+            }
+            if (plus) {
+                return (plus[comp] - c[comp]) / h
+            }
+            return minus ? (c[comp] - minus[comp]) / h : NaN
+        }
+        var qp = mapAt(rays, id, iq + h), qm = mapAt(rays, id, iq - h)
+        var dp = mapAt(rays, id + h, iq), dm = mapAt(rays, id - h, iq)
+        return {lqq: diff(qp, qm, 1), ldd: diff(dp, dm, 0), ldq: diff(dp, dm, 1)}
+    }
+
+    // Points along the MTPA path angleOf(i), from 10 % to the largest measured current, with the incremental
+    // inductances of the map there, where the map reaches
+    function incPath(rays, ext, angleOf) {
+        var res = []
+        for (var n = 2; n <= 20; n++) {
+            var i = ext.iMax * n / 20
+            var a = angleOf(i) * Math.PI / 180
+            var id = -i * Math.sin(a), iq = i * Math.cos(a)
+            var inc = incMapAt(rays, id, iq, ext.iMax / Math.max(currentList().length, 2))
+            if (inc) {
+                res.push({i: i, id: id, iq: iq, map: inc})
+            }
+        }
+        return res
+    }
+
+    /*
+     * The inductance that the firmware sets Kp of each axis of the current controller for, at id and iq, as
+     * {ld, lq}: the motor inductance, or with gain scheduling the incremental inductance of the axis, from the
+     * saturation model f when there is one, limited to between a quarter of and that at zero current, see
+     * control_2dof.
+     */
+    function kpL(m, id, iq, sched, f) {
+        if (!sched || !(m.l > 1e-9) || !(m.ld > 1e-9)) {
+            return {ld: m.l, lq: m.l}
+        }
+        var ld0 = f ? f.ld0 : m.ld, lq0 = f ? f.lq0 : m.lq
+        var inc = f ? incModelAt(f, id, iq) : {ldd: ld0, lqq: lq0}
+        return {ld: Math.min(Math.max(inc.ldd, 0.25 * ld0), ld0), lq: Math.min(Math.max(inc.lqq, 0.25 * lq0), lq0)}
+    }
+
+    // The bandwidth of the current controllers over the one they are tuned for, along a path from incPath:
+    // the inductance that Kp is set for over the incremental one of the map, as [min, max] for each axis
+    function bandwidthRange(path, m, sched, f) {
+        var r = {d: [Infinity, -Infinity], q: [Infinity, -Infinity]}
+        path.forEach(function(p) {
+            var kl = kpL(m, p.id, p.iq, sched, f)
+            if (p.map.ldd > 0) {
+                r.d = [Math.min(r.d[0], kl.ld / p.map.ldd), Math.max(r.d[1], kl.ld / p.map.ldd)]
+            }
+            if (p.map.lqq > 0) {
+                r.q = [Math.min(r.q[0], kl.lq / p.map.lqq), Math.max(r.q[1], kl.lq / p.map.lqq)]
+            }
+        })
+        return r
+    }
+
+    function rangeText(r) {
+        return isFinite(r[0]) ? r[0].toFixed(2) + "–" + r[1].toFixed(2) + "×" : "unknown"
+    }
+
+    // Points along a line through the map: x from x0 to x1, and id and iq from x
+    function mapLine(rays, x0, x1, comp, f) {
+        var res = []
+        for (var n = 0; n <= 40; n++) {
+            var x = x0 + (x1 - x0) * n / 40
+            var c = f(x)
+            var p = mapAt(rays, c[0], c[1])
+            if (p) {
+                res.push([x, comp(p, c[0], c[1])])
+            }
+        }
+        return res
+    }
+
+    // Solves a x = b by Gaussian elimination with pivoting, or null when singular
+    function solve(a, b) {
+        var n = b.length
+        for (var c = 0; c < n; c++) {
+            var piv = c
+            for (var r = c + 1; r < n; r++) {
+                if (Math.abs(a[r][c]) > Math.abs(a[piv][c])) {
+                    piv = r
+                }
+            }
+            if (!(Math.abs(a[piv][c]) > 1e-9 * Math.abs(a[0][0]))) {
+                return null
+            }
+            var tr = a[c]; a[c] = a[piv]; a[piv] = tr
+            var tb = b[c]; b[c] = b[piv]; b[piv] = tb
+            for (r = c + 1; r < n; r++) {
+                var g = a[r][c] / a[c][c]
+                for (var k = c; k < n; k++) {
+                    a[r][k] -= g * a[c][k]
+                }
+                b[r] -= g * b[c]
+            }
+        }
+        var x = []
+        for (c = n - 1; c >= 0; c--) {
+            var sum = b[c]
+            for (k = c + 1; k < n; k++) {
+                sum -= a[c][k] * x[k]
+            }
+            x[c] = sum / a[c][c]
+        }
+        return x
+    }
+
+    // Weighted least squares of y on the columns x, from rows of {x, y, w}, as the coefficients c and the
+    // weighted sum of the squared residuals, or null when singular
+    function wls(rows) {
+        var n = rows[0].x.length
+        var a = [], b = []
+        for (var i = 0; i < n; i++) {
+            a.push([])
+            for (var j = 0; j < n; j++) {
+                a[i].push(0)
+            }
+            b.push(0)
+        }
+        rows.forEach(function(r) {
+            for (var i = 0; i < n; i++) {
+                b[i] += r.w * r.x[i] * r.y
+                for (var j = 0; j < n; j++) {
+                    a[i][j] += r.w * r.x[i] * r.x[j]
+                }
+            }
+        })
+        var c = solve(a, b)
+        if (!c) {
+            return null
+        }
+        var cost = 0
+        rows.forEach(function(r) {
+            var e = r.y
+            r.x.forEach(function(x, k) { e -= x * c[k] })
+            cost += r.w * e * e
+        })
+        return {c: c, cost: cost}
+    }
+
+    // The result of fn(x) with the lowest cost, for x in steps from x0 to x1 and then in tenths of a step
+    // around the best one, or null
+    function bestOf(fn, x0, x1, step) {
+        var best = null
+        var better = function(x) {
+            var r = fn(x)
+            if (r && (!best || r.cost < best.cost)) {
+                best = r
+            }
+        }
+        for (var x = x0; x <= x1; x += step) {
+            better(x)
+        }
+        var xb = best ? best.x : NaN
+        for (var k = -9; best && k <= 9; k++) {
+            better(xb + k * step / 10)
+        }
+        return best
+    }
+
+    /*
+     * Fits the saturation model to the points below the voltage limit. Unlike at standstill the points have
+     * the whole flux, so Lq0, Ld0 and the flux linkage are fitted too, and apply writes Lq0 and Ld0 as the
+     * motor inductance and its difference, which the firmware takes them from. For a knee current Ik, 1 / Lq
+     * is linear in 1 / Lq0, 1 / (Iq * Lq0) and 1 / (Ix * Lq0), and for an Id, psi-d less the cross term of
+     * that Ix is linear in the flux linkage and Ld0. Ik and Id are searched for. The weights turn the
+     * residuals into residuals of the flux. Ix is also fitted to psi-d alone, which by reciprocity should
+     * agree. With fewer than three currents Lq0 and the saturation are hard to tell apart.
+     */
+    function fitModel() {
+        var pts = points.filter(function(p) { return !atLimit(p) && p.pq > 0 })
+        if (!sensored() || currentList().length < 3 || pts.length < 6) {
+            return null
+        }
+        var m = motor()
+        var ext = extent()
+        var s = ext.iMax
+        var dMax = ext.dMax
+        var useD = dMax > 0.05 * s
+
+        // Ik stays below 0.9 Iq, so that d psi-q / d iq stays clear of zero at high current. A firmware with
+        // the saturation model but without the knee gets none.
+        var qPts = pts.filter(function(p) { return p.iq > 0.1 * s })
+        var fitQ = function(ik) {
+            var r = wls(qPts.map(function(p) {
+                var x = [1, kneeCurrent(ik, p.iq) / s]
+                return {x: useD ? x.concat([p.id / s]) : x, y: p.iq / p.pq, w: Math.pow(p.pq * p.pq / p.iq, 2)}
+            }))
+            if (!r || !(r.c[0] > 0) || ik * r.c[1] / s >= 0.9 * r.c[0]) {
+                return null
+            }
+            return {x: ik, cost: r.cost, ik: ik, lq0: 1 / r.c[0], iqInv: r.c[1] / (r.c[0] * s),
+                    ixInv: useD ? r.c[2] / (r.c[0] * s) : 0}
+        }
+        var withKnee = mMcConf.hasParam("foc_sat_ik") || !mMcConf.hasParam("foc_sat_iq")
+        var f = withKnee ? bestOf(fitQ, 0, 1.5 * s, 0.01 * s) : fitQ(0)
+        if (!f) {
+            return null
+        }
+        f.ik = f.iqInv > 0 ? Math.max(f.ik, 0) : 0
+        f.useD = useD
+        f.ld0 = m.ld
+        f.lambda = m.lambda
+        f.idInv = 0
+        f.ixInvD = NaN
+
+        // Id from off to where the largest negative id doubles Ld. Positive only, as positive id saturates the
+        // iron that the magnets already load, and the points only have negative id, where noise on psi-d can bend
+        // the fit the other way.
+        if (useD) {
+            var dRow = function(p, idInv) { return [1, ldAt({ld0: 1, idInv: idInv}, p.id) * p.id] }
+            var fitD = function(idInv) {
+                var r = wls(pts.map(function(p) { return {x: dRow(p, idInv), y: p.pd - crossD(f, p.pq, p.iq), w: 1} }))
+                return idInv >= 0 && r && r.c[1] > 0 ? {x: idInv, cost: r.cost, lambda: r.c[0], ld0: r.c[1]} : null
+            }
+            var d = bestOf(fitD, 0, 0.5 / dMax, 0.01 / s)
+            if (d) {
+                f.lambda = d.lambda
+                f.ld0 = d.ld0
+                f.idInv = d.x
+            }
+            var rx = wls(pts.map(function(p) {
+                return {x: dRow(p, f.idInv).concat([crossD({lq0: f.lq0, ixInv: 1}, p.pq, p.iq)]), y: p.pd, w: 1}
+            }))
+            f.ixInvD = rx ? rx.c[2] : NaN
+        }
+
+        // The largest errors of the model at the points, against the largest flux change
+        var errQ = 0, errD = 0, ref = 0
+        pts.forEach(function(p) {
+            var mp = modelAt(f, p.id, p.iq)
+            errQ = Math.max(errQ, Math.abs(mp[1] - p.pq))
+            errD = Math.max(errD, Math.abs(f.lambda + mp[0] - p.pd))
+            ref = Math.max(ref, Math.hypot(p.pd - f.lambda, p.pq))
+        })
+        f.errQ = errQ / ref
+        f.errD = errD / ref
+        return f
+    }
+
+    // Encoder or Hall sensors, which the run keeps below the sensorless ERPM. Sensorless the observer turns its
+    // frame so that psi-q is its own inductance times iq, so the fluxes show the observer and not the motor.
+    // The torque does not depend on the frame.
+    function sensored() {
+        return [1, 2, 9].indexOf(mMcConf.getParamEnum("foc_sensor_mode")) >= 0
+    }
+
+    // A saturation current from its inverse, as the firmware parameter would hold it
+    function satCurrent(inv) {
+        return !isFinite(inv) ? "unknown" : (Math.abs(inv) < 1e-9 ? "off" : (1 / inv).toFixed(0) + " A")
+    }
+
+    function fitText(f) {
+        if (!f) {
+            if (currentList().length < 3) {
+                return ""
+            }
+            return sensored() ? "The model could not be fitted to these points." :
+                                "The saturation model needs an encoder or Hall sensors. Sensorless the observer turns its frame so that ψq " +
+                                "is its own inductance times iq, so the flux plots show the observer and not the motor. The torque and the " +
+                                "MTPA angle do not depend on the frame."
+        }
+        var s = "Saturation model fitted, see the table. Largest error of the model " + (f.errQ * 100).toFixed(1) + " % on ψq"
+        if (f.useD) {
+            return s + " and " + (f.errD * 100).toFixed(1) + " % on ψd, of the largest flux change. Ix from the drop of ψd alone is " +
+                    satCurrent(f.ixInvD) + ", which by reciprocity should be close to the one in the table."
+        }
+        return s + ", of the largest flux change. The d axis was not measured, so Id and Ix are not fitted."
+    }
+
+    /*
+     * The parameters of the motor configuration from the fit: the inductances at zero current of the model, as
+     * the firmware takes Lq0 and Ld0 from the motor inductance and its difference, Kp as the detection sets
+     * it with the time constant that the current controller has now, the flux linkage, with the observer
+     * gain that the detection sets from it, and the saturation currents as the configuration holds them, with
+     * Id and Ix only when the d axis was measured. The resistance cancels between the pulses.
+     */
+    function configParams(f) {
+        var lConf = mMcConf.getParamDouble("foc_motor_l")
+        var kpConf = mMcConf.getParamDouble("foc_current_kp")
+        var tau = kpConf > 0 && lConf > 0 ? lConf / kpConf : NaN
+        var l = 0.5 * (f.lq0 + f.ld0)
+        var lambda = f.useD ? f.lambda : NaN
+        var iq = satAmps(f.iqInv, true)
+        return {l: l, dl: f.lq0 - f.ld0, tau: tau, kp: l / tau, lambda: lambda, gain: 1e3 / (lambda * lambda),
+                iq: iq, ik: iq > 0 ? Math.min(f.ik, 3000) : 0, id: f.useD ? satAmps(f.idInv, false) : NaN,
+                ix: f.useD ? satAmps(f.ixInv, false) : NaN}
+    }
+
+    function configText(f) {
+        if (!f) {
+            return ""
+        }
+        var c = configParams(f)
+        var fmt = function(x, scale, unit) {
+            return isFinite(x) ? (x * scale).toPrecision(4) + (unit ? " " + unit : "") : "–"
+        }
+        // A saturation current of 0 turns its term off
+        var amps = function(x) {
+            return !isFinite(x) ? "–" : (x === 0 ? "off" : x.toFixed(0) + " A")
+        }
+        var rows = [
+            ["foc_motor_r", "cancels at speed", 1e3, "mΩ"],
+            ["foc_motor_l", c.l, 1e6, "µH"],
+            ["foc_motor_ld_lq_diff", c.dl, 1e6, "µH"],
+            ["foc_current_kp", c.kp, 1, ""],
+            ["foc_current_ki", "from the resistance", 1, ""],
+            ["foc_motor_flux_linkage", c.lambda, 1e3, "mWb"],
+            ["foc_observer_gain", c.gain, 1e-6, ""],
+            ["foc_sat_iq", c.iq, 1, "A", amps],
+            ["foc_sat_ik", c.ik, 1, "A", amps],
+            ["foc_sat_id", c.id, 1, "A", amps],
+            ["foc_sat_ix", c.ix, 1, "A", amps]
+        ]
+        var s = "<table cellpadding='3'><tr><th align='left'>Motor configuration</th><th align='right'>Measured</th>" +
+                "<th align='right'>Configured</th></tr>"
+        var show = function(r, x) {
+            return typeof x === "string" ? x : (r[4] ? r[4](x) : fmt(x, r[2], r[3]))
+        }
+        rows.forEach(function(r) {
+            var n = mMcConf.getLongName(r[0])
+            // Firmware before 8.00 has no saturation model
+            var conf = mMcConf.hasParam(r[0]) ? mMcConf.getParamDouble(r[0]) : NaN
+            s += "<tr><td>" + (n ? n : r[0]) + "</td><td align='right'>" + show(r, r[1]) + "</td><td align='right'>" + show(r, conf) + "</td></tr>"
+        })
+        s += "</table>"
+
+        var notes = ["Inductance at zero current of the fitted model, Lq " + fmt(f.lq0, 1e6, "µH") + " and Ld " + fmt(f.ld0, 1e6, "µH") +
+                     (f.useD ? "." : ", the configured one, as the d axis was not measured."),
+                     "The resistance cancels between the positive and negative pulses, so it and Ki are not measured."]
+        if (isFinite(c.tau)) {
+            notes.push("Kp keeps the time constant of the current controller now, " + (c.tau * 1e6).toFixed(0) + " µs.")
+        }
+        if (isFinite(c.lambda)) {
+            notes.push("The flux linkage is ψd of the fit at zero current" +
+                       (lambdaMeas > 0 ? ", and " + fmt(lambdaMeas, 1e3, "mWb") + " while coasting" : "") +
+                       ". Apply leaves it and the observer gain as they are.")
+        }
+        return s + "<p>" + notes.join(" ") + "</p>"
+    }
+
+    // A saturation current to write from its inverse, 0 for off. The configuration holds up to 3000 A, and
+    // a q axis saturation current below zero would raise Lq with the current.
+    function satAmps(inv, positive) {
+        return Math.abs(inv) > 1 / 3000 && (!positive || inv > 0) ? 1 / inv : 0
+    }
+
+    /*
+     * The parameters that the fit gives, as [name, value, scale, unit, bitfield]: the inductances, Kp with the
+     * time constant that the current controller has now, and when the firmware has it the saturation model and
+     * its use for the observer, MTPA and the decoupling. Its use for the current controller Kp stays as it is.
+     * Without the d axis Id and Ix stay as they are.
+     */
+    function changesFrom(f) {
+        var c = configParams(f)
+        var list = [["foc_motor_l", c.l, 1e6, "µH"], ["foc_motor_ld_lq_diff", c.dl, 1e6, "µH"], ["foc_current_kp", c.kp, 1, ""]]
+        if (mMcConf.hasParam("foc_sat_iq")) {
+            list.push(["foc_sat_iq", c.iq, 1, "A"])
+            if (mMcConf.hasParam("foc_sat_ik")) {
+                list.push(["foc_sat_ik", c.ik, 1, "A"])
+            }
+            // Id and Ix are NaN without the d axis, which the filter leaves out
+            list.push(["foc_sat_id", c.id, 1, "A"], ["foc_sat_ix", c.ix, 1, "A"])
+            if (mMcConf.isParamBitfield("foc_sat_comp_mode")) {
+                list.push(["foc_sat_comp_mode", satBits() | satObserver | satMtpa | satDecoupling, 1, "", true])
+            }
+        }
+        return list.filter(function(p) { return isFinite(p[1]) })
+    }
+
+    function changesText(changes) {
+        var s = "<table cellpadding='3'><tr><th align='left'>Parameter</th><th align='right'>Now</th><th align='right'>New</th></tr>"
+        var val = function(p, x) {
+            if (p[4]) {
+                var names = mMcConf.getParamEnumNames(p[0]).filter(function(n, k) { return x & (1 << k) })
+                return names.length > 0 ? names.join(", ") : "None"
+            }
+            return (x * p[2]).toPrecision(4) + " " + p[3]
+        }
+        changes.forEach(function(p) {
+            var n = mMcConf.getLongName(p[0])
+            var now = p[4] ? mMcConf.getParamInt(p[0]) : mMcConf.getParamDouble(p[0])
+            s += "<tr><td>" + (n ? n : p[0]) + "</td><td align='right'>" + val(p, now) + "</td><td align='right'>" + val(p, p[1]) + "</td></tr>"
+        })
+        s += "</table><p>The motor configuration is written to the controller, as with the write button. The flux linkage " +
+                "and the other parameters stay as they are."
+        if (!mMcConf.hasParam("foc_sat_iq")) {
+            s += " The firmware has no saturation model, which came with firmware 8.00."
+        } else {
+            s += " The saturation model is used for the observer, MTPA and the current controller decoupling. Its use for " +
+                    "the current controller Kp stays as it is."
+            if (mMcConf.getParamEnum("foc_mtpa_mode") === 0) {
+                s += " MTPA is off, so it does not use the model."
+            }
+        }
+        return s + "</p>"
+    }
+
+    // Writes the fitted parameters to the motor configuration, and the controller
+    function applyConfig(changes) {
+        changes.forEach(function(p) {
+            if (p[4]) {
+                mMcConf.updateParamInt(p[0], p[1], null)
+            } else {
+                mMcConf.updateParamDouble(p[0], p[1], null)
+            }
+        })
+        mCommands.setMcconf(true)
+        fitInfo.text = fitText(fit)
+        configInfo.text = configText(fit)
+        plot.requestPaint()
+        status.text = "Wrote " + changes.length + " parameters to the motor configuration"
     }
 
     function currentList() {
@@ -341,14 +1098,68 @@ Item {
                 }
                 series.push({color: col, vline: formulaAngle(meanAmp(pts))})
             }
-            return {series: series, xLabel: "Measured current angle from q axis (°)", yLabel: "Torque (Nm)",
-                note: "Solid: from the voltages. Dashed: from the acceleration, scaled. Vertical: firmware MTPA"}
+            if (series.some(function(s) { return s.dash })) {
+                series.push({name: "Acceleration, scaled", color: textColor, line: true, dash: true, pts: []})
+            }
+            series.push({name: "Firmware MTPA", color: textColor, line: true, dotted: true, pts: []})
+            return {series: series, xLabel: "Measured current angle from q axis (°)", yLabel: "Torque (Nm)", fromZero: true,
+                note: "Solid: from the voltages"}
         }
 
+        var rays = buildRays()
+        var ext = extent()
+        var note = ""
+        // Ld from the map along the lowest level of iq, as the angles do not reach the d axis. From a fifth of the
+        // d axis current, as the noise of psi-d over a small id swamped it below that.
+        var iqLow = levels[1] * ext.iMax
+        var ldMap = mapLine(rays, 0.2 * ext.dMax, ext.dMax, function(p, id) { return p[0] / id * 1e6 }, function(x) { return [-x, iqLow] })
+
         if (tab === 1) {
-            var meas = [], measAcc = [], form = []
-            for (i = 0; i < cl.length; i++) {
-                pts = pointsAt(cl[i])
+            var q0 = points.filter(function(p) { return p.angle === 0 && !atLimit(p) }).sort(function(a, b) { return a.iq - b.iq })
+            series.push({name: "id = 0 A", color: plotColors[0], line: true, dots: true, pts: q0.map(function(p) { return [p.iq, p.pq] })})
+            for (var k = 1; k < levels.length; k++) {
+                var idL = -levels[k] * ext.dMax
+                series.push({name: "id = " + idL.toFixed(0) + " A", color: plotColors[k], line: true,
+                                pts: mapLine(rays, 0, ext.iMax, function(p) { return p[1] }, function(x) { return [idL, x] })})
+            }
+            series.push({name: "Lq·iq (config)", color: textColor, line: true, dash: true, pts: [[0, 0], [ext.iMax, m.lq * ext.iMax]]})
+            return {series: series, xLabel: "iq (A)", yLabel: "ψq (Wb)", fromZero: true,
+                note: "Saturation shows as the distance from the dashed line, cross saturation as the distance between the lines"}
+        }
+
+        if (tab === 2) {
+            for (k = 1; k < levels.length; k++) {
+                var iqL = levels[k] * ext.iMax
+                series.push({name: "iq = " + iqL.toFixed(0) + " A", color: plotColors[k], line: true,
+                                pts: mapLine(rays, -ext.dMax, 0, function(p) { return p[0] }, function(x) { return [x, iqL] })})
+            }
+            series.push({name: "Ld·id (config)", color: textColor, line: true, dash: true, pts: [[-ext.dMax, -m.ld * ext.dMax], [0, 0]]})
+            if (lambdaMeas > 0) {
+                series.push({name: "λ coasting", color: textColor, dots: true, pts: [[0, lambdaMeas - m.psiM]]})
+            }
+            return {series: series, xLabel: "id (A)", yLabel: "ψd - λ (Wb)", fromZero: false,
+                note: "Change of the d axis flux from the flux linkage of the fit. Negative id works against the magnets"}
+        }
+
+        if (tab === 3) {
+            // The lowest currents are left out, as the flux over the current is noisy there
+            for (k = 0; k < levels.length; k++) {
+                var idK = -levels[k] * ext.dMax
+                series.push({name: "Lq, id = " + idK.toFixed(0) + " A", color: plotColors[k], line: true,
+                                pts: mapLine(rays, 0.1 * ext.iMax, ext.iMax, function(p, id, iq) { return p[1] / iq * 1e6 },
+                                             function(x) { return [idK, x] })})
+            }
+            series.push({name: "Ld, iq = " + iqLow.toFixed(0) + " A", color: plotColors[4], line: true, pts: ldMap})
+            series.push({name: "Lq (config)", color: plotColors[0], line: true, dash: true, pts: [[0, m.lq * 1e6], [ext.iMax, m.lq * 1e6]]})
+            series.push({name: "Ld (config)", color: plotColors[4], line: true, dash: true, pts: [[0, m.ld * 1e6], [ext.iMax, m.ld * 1e6]]})
+            return {series: series, xLabel: "Current (A)", yLabel: "Flux / current (µH)", fromZero: true,
+                note: "The apparent inductances, ψq / iq against iq and the change of ψd / id against -id"}
+        }
+
+        if (tab === 4) {
+            var meas = [], measAcc = [], form = [], withFit = [], fromMap = [], lim = [], top = null
+            for (var i = 0; i < cl.length; i++) {
+                var pts = pointsAt(cl[i])
                 if (pts.length === 0) {
                     continue
                 }
@@ -358,42 +1169,127 @@ Item {
                     measAcc.push([meanAmp(pts), peakAngle(pts, "acc")])
                 }
             }
-            var iMax = meas.length > 0 ? Math.max.apply(null, meas.map(function(m) { return m[0] })) : current.value
-            for (i = 1; i <= 50; i++) {
-                form.push([iMax * i / 50, formulaAngle(iMax * i / 50)])
+            for (var n = 1; n <= 20; n++) {
+                i = ext.iMax * n / 20
+                var best = bestAngle(rays, m, i)
+                if (isFinite(best.angle)) {
+                    (best.limited ? lim : fromMap).push([i, best.angle])
+                    if (!best.limited) {
+                        top = {i: i, torque: best.torque}
+                    }
+                }
+                form.push([i, formulaAngle(i)])
+                if (fit) {
+                    withFit.push([i, modelMtpaAngle(fit, m.lambda, i)])
+                }
             }
-            series.push({name: "Measured (voltages)", color: plotColors[0], line: true, dots: true, pts: meas})
+            // The torque that the firmware angle loses at the highest current where the maximum is within the map
+            if (top) {
+                var tFw = torqueAt(rays, m, top.i, formulaAngle(top.i))
+                note = isFinite(tFw) ?
+                            "At " + top.i.toFixed(0) + " A the firmware angle gives " + ((1 - tFw / top.torque) * 100).toFixed(1) + " % less torque" :
+                            "The firmware angle at " + top.i.toFixed(0) + " A needs more d axis current than was measured"
+            }
+            series.push({name: "Measured (voltages)", color: plotColors[0], dots: true, pts: meas})
             series.push({name: "Measured (acceleration)", color: plotColors[1], dots: true, pts: measAcc})
+            series.push({name: "From the map", color: plotColors[0], line: true, pts: fromMap})
+            series.push({name: "At the edge of the map", color: plotColors[3], dots: true, pts: lim})
             series.push({name: "Firmware MTPA", color: plotColors[2], line: true, dash: true, pts: form})
-            return {series: series, xLabel: "Measured current (A)", yLabel: "MTPA angle (°)", note: ""}
+            if (fit) {
+                series.push({name: "Formula, model L", color: plotColors[4], line: true, pts: withFit})
+            }
+            return {series: series, xLabel: "Current (A)", yLabel: "MTPA angle (°)", fromZero: true, note: note}
         }
 
-        var isD = tab === 2
-        var xMin = 0, xMax = 0
-        for (i = 0; i < cl.length; i++) {
-            pts = pointsAt(cl[i])
-            if (pts.length === 0) {
+        if (tab === 6) {
+            if (fit) {
+                // The model is drawn dashed in the colour of the map line, over the currents the map covers
+                for (k = 0; k < levels.length; k++) {
+                    var idM = -levels[k] * ext.dMax
+                    var mapPts = mapLine(rays, 0.1 * ext.iMax, ext.iMax, function(p, id, iq) { return p[1] / iq * 1e6 },
+                                         function(x) { return [idM, x] })
+                    series.push({name: "Lq, id = " + idM.toFixed(0) + " A", color: plotColors[k], line: true, pts: mapPts})
+                    series.push({color: plotColors[k], line: true, dash: true,
+                                    pts: mapPts.map(function(q) { return [q[0], lqAt(fit, idM, q[0]) * 1e6] })})
+                    if (!fit.useD) {
+                        break
+                    }
+                }
+                if (fit.useD) {
+                    series.push({name: "Ld, iq = " + iqLow.toFixed(0) + " A", color: plotColors[4], line: true, pts: ldMap})
+                    series.push({color: plotColors[4], line: true, dash: true,
+                                    pts: ldMap.map(function(q) { return [q[0], modelAt(fit, -q[0], iqLow)[0] / -q[0] * 1e6] })})
+                }
+                series.push({name: "Model", color: textColor, line: true, dash: true, pts: []})
+            }
+            return {series: series, xLabel: "Current (A)", yLabel: "Flux / current (µH)", fromZero: true,
+                note: fit ? "The apparent inductances of the map and of the fitted model" : ""}
+        }
+
+        if (tab === 7) {
+            // The incremental inductances along the firmware MTPA path, of the map and of the fitted model, and
+            // the bandwidth of the current controllers that follows with the configuration
+            var path = incPath(rays, ext, formulaAngle)
+            var incKeys = [["lqq", "Lqq = dψq / diq", 0], ["ldd", "Ldd = dψd / did", 4], ["ldq", "Ldq = dψq / did", 3]]
+            incKeys.forEach(function(key) {
+                series.push({name: key[1], color: plotColors[key[2]], line: true, dots: true,
+                                pts: path.filter(function(p) { return isFinite(p.map[key[0]]) })
+                                .map(function(p) { return [p.i, p.map[key[0]] * 1e6] })})
+                if (fit) {
+                    series.push({color: plotColors[key[2]], line: true, dash: true,
+                                    pts: path.map(function(p) { return [p.i, incModelAt(fit, p.id, p.iq)[key[0]] * 1e6] })})
+                }
+            })
+            if (fit) {
+                series.push({name: "Model", color: textColor, line: true, dash: true, pts: []})
+            }
+            if (path.length > 0) {
+                var sched = (satBits() & satKp) !== 0
+                var bw = bandwidthRange(path, m, sched, configModel(satKp))
+                note = "Current controller bandwidth over the tuned one " + rangeText(bw.q) + " on q" +
+                        (isFinite(bw.d[0]) ? " and " + rangeText(bw.d) + " on d" : "") +
+                        (sched ? ", with Kp of each axis from its incremental inductance" : "")
+            }
+            return {series: series, xLabel: "Current on the firmware MTPA path (A)", yLabel: "Incremental inductance (µH)",
+                fromZero: true, note: note}
+        }
+
+        // The inductance that puts the observer angle on the rotor d axis is ψq / iq, along the currents
+        // that the firmware MTPA commands. The error is the angle of ψ - L·i from the d axis with the
+        // inductance of the firmware.
+        var need = [], fw = [], mod2 = [], errMax = 0, errAt = 0, errMod = 0
+        for (n = 2; n <= 20; n++) {
+            i = ext.iMax * n / 20
+            var a = formulaAngle(i) * Math.PI / 180
+            var id = -i * Math.sin(a), iq = i * Math.cos(a)
+            var p = mapAt(rays, id, iq)
+            if (!p) {
                 continue
             }
-            series.push({name: meanAmp(pts).toFixed(1) + " A", color: plotColors[i % plotColors.length], line: true, dots: true,
-                            pts: pts.map(function(p) { return isD ? [p.id, p.pd] : [p.iq, p.pq] })})
-            pts.forEach(function(p) {
-                var x = isD ? p.id : p.iq
-                xMin = Math.min(xMin, x)
-                xMax = Math.max(xMax, x)
-            })
-        }
-        if (isD) {
-            series.push({name: "λ + Ld·id (config)", color: textColor, line: true, dash: true,
-                            pts: [[xMin, m.lambda + m.ld * xMin], [0, m.lambda]]})
-            if (lambdaMeas > 0) {
-                series.push({name: "λ measured", color: textColor, dots: true, pts: [[0, lambdaMeas]]})
+            var lFw = firmwareL(m, id, iq)
+            need.push([i, p[1] / iq * 1e6])
+            fw.push([i, lFw * 1e6])
+            if (fit) {
+                var lMod = lqAt(fit, id, iq)
+                mod2.push([i, lMod * 1e6])
+                errMod = Math.max(errMod, Math.abs(Math.atan2(p[1] - lMod * iq, m.psiM + p[0] - lMod * id)) * 180 / Math.PI)
             }
-            return {series: series, xLabel: "id (A)", yLabel: "ψd (Wb)", note: "Saturation shows as the distance from the dashed line"}
+            var err = Math.abs(Math.atan2(p[1] - lFw * iq, m.psiM + p[0] - lFw * id)) * 180 / Math.PI
+            if (err > errMax) {
+                errMax = err
+                errAt = i
+            }
         }
-        series.push({name: "Lq·iq (config)", color: textColor, line: true, dash: true,
-                        pts: [[0, 0], [xMax, m.lq * xMax]]})
-        return {series: series, xLabel: "iq (A)", yLabel: "ψq (Wb)", note: "Saturation shows as the distance from the dashed line"}
+        series.push({name: "Needed, ψq / iq", color: plotColors[0], line: true, dots: true, pts: need})
+        series.push({name: "Firmware", color: plotColors[2], line: true, dash: true, pts: fw})
+        if (fit) {
+            series.push({name: "Model", color: plotColors[4], line: true, pts: mod2})
+        }
+        if (need.length > 0) {
+            note = "The firmware observer angle is off by up to " + errMax.toFixed(1) + "° at " + errAt.toFixed(0) + " A" +
+                    (fit ? ", with the model " + errMod.toFixed(1) + "°" : "")
+        }
+        return {series: series, xLabel: "Current on the firmware MTPA path (A)", yLabel: "Observer inductance (µH)", fromZero: true, note: note}
     }
 
     function niceStep(range) {
@@ -462,7 +1358,7 @@ Item {
         series.forEach(function(s) {
             ctx.strokeStyle = s.color
             ctx.fillStyle = s.color
-            ctx.setLineDash(s.dash || s.vline !== undefined ? [6, 4] : [])
+            ctx.setLineDash(lineDash(s))
             if (s.vline !== undefined) {
                 ctx.beginPath()
                 ctx.moveTo(px(s.vline), t)
@@ -493,18 +1389,36 @@ Item {
         var named = series.filter(function(s) { return s.name })
         ctx.globalAlpha = 0.7
         ctx.fillStyle = "#202020"
-        ctx.fillRect(w - r - 178, t + 2, 176, named.length * 16 + 6)
+        ctx.fillRect(w - r - 198, t + 2, 196, named.length * 16 + 6)
         ctx.globalAlpha = 1
         var ly = t + 14
         series.forEach(function(s) {
             if (s.name) {
+                // A sample of the line in its dash, or a dot for points without a line. The dash scales with the
+                // line width, so the sample is long enough for two dashes.
+                ctx.strokeStyle = s.color
                 ctx.fillStyle = s.color
-                ctx.fillRect(w - r - 170, ly - 8, 12, 8)
+                ctx.beginPath()
+                if (s.line) {
+                    ctx.setLineDash(lineDash(s))
+                    ctx.moveTo(w - r - 190, ly - 4)
+                    ctx.lineTo(w - r - 158, ly - 4)
+                    ctx.stroke()
+                } else {
+                    ctx.arc(w - r - 174, ly - 4, 3, 0, 2 * Math.PI)
+                    ctx.fill()
+                }
                 ctx.fillStyle = textColor
                 ctx.fillText(s.name, w - r - 152, ly)
                 ly += 16
             }
         })
+        ctx.setLineDash([])
+    }
+
+    // Vertical lines are dotted, so that they differ from dashed curves
+    function lineDash(s) {
+        return s.vline !== undefined || s.dotted ? [2, 3] : (s.dash ? [6, 4] : [])
     }
 
     function csv() {
@@ -514,6 +1428,13 @@ Item {
         })
         if (lambdaMeas > 0) {
             res += "lambda," + lambdaMeas + "\n"
+        }
+        // The fitted model, with the saturation currents in A and 0 when off
+        if (fit) {
+            var inv = function(x) { return Math.abs(x) < 1e-9 ? 0 : 1 / x }
+            res += "\nlambda_fit," + fit.lambda + "\nlq0," + fit.lq0 + "\nld0," + fit.ld0 + "\niq_sat," + inv(fit.iqInv) +
+                    "\niq_knee," + fit.ik + "\nid_sat," + inv(fit.idInv) + "\nix," + inv(fit.ixInv) + "\nix_from_psi_d," + inv(fit.ixInvD) +
+                    "\nerr_psi_q," + fit.errQ + "\nerr_psi_d," + fit.errD + "\n"
         }
         return res
     }
@@ -552,6 +1473,10 @@ Item {
                 if (!failed) {
                     setStatus("Done, " + points.length + " points")
                 }
+                fit = fitModel()
+                fitInfo.text = fitText(fit)
+                configInfo.text = configText(fit)
+                configChanges = fit ? changesFrom(fit) : []
                 plot.requestPaint()
             }
         }
