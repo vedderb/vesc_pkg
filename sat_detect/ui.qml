@@ -105,6 +105,7 @@ Item {
                         } else {
                             stopping = true
                             sendCode("(stop)")
+                            stopRetry.tries = 0
                             stopRetry.start()
                         }
                     }
@@ -217,16 +218,22 @@ Item {
         onTriggered: sendCode("(alive)")
     }
 
-    // Stop is sent again until the calibration reports that it ended, as a short link dropout can lose it
+    // Stop is sent again until the calibration reports that it ended, as a short link dropout can lose it.
+    // After 2 s without an answer the UI stops waiting, as after a longer dropout or a restart of the
+    // script the end never comes, and the calibration stops by itself once the heartbeat ends.
     Timer {
         id: stopRetry
         interval: 200
         repeat: true
+        property int tries: 0
         onTriggered: {
-            if (container.running && fetchItem < 0) {
-                sendCode("(stop)")
-            } else {
+            if (!container.running || fetchItem >= 0) {
                 stop()
+            } else if (++tries > 10) {
+                status.text = "No answer from the calibration"
+                container.stop()
+            } else {
+                sendCode("(stop)")
             }
         }
     }
