@@ -112,7 +112,7 @@ Item {
                     onClicked: applyDialog.open()
                     hoverEnabled: true
                     ToolTip.visible: hovered
-                    ToolTip.text: "Writes the measured resistance, inductances and current controller gains to the motor configuration"
+                    ToolTip.text: "Writes the measured resistance, inductances, current controller gains and saturation model to the motor configuration"
                     ToolTip.delay: 300
                 }
 
@@ -163,6 +163,7 @@ Item {
                 TabButton { text: "MTPA Angle" }
                 TabButton { text: "Observer" }
                 TabButton { text: "Model" }
+                TabButton { text: "Incremental" }
                 onCurrentIndexChanged: plot.requestPaint()
             }
 
@@ -247,19 +248,47 @@ Item {
     // The angle in degrees that the firmware MTPA uses at current i, from the q axis
     function formulaAngle(i) {
         var m = motor()
-        if (mMcConf.getParamEnum("foc_mtpa_mode") === 0 || m.dl === 0 || i <= 0) {
+        if (mMcConf.getParamEnum("foc_mtpa_mode") === 0 || i <= 0) {
             return 0
         }
-        return idToAngle(mtpaFormula(m.lambda, m.dl, i), i)
+        // With the saturation model the firmware runs the formula with Lq - Ld of the model, also without
+        // saliency at zero current
+        var cm = configModel(satMtpa)
+        if (cm) {
+            return modelMtpaAngle(cm, m, i)
+        }
+        return m.dl === 0 ? 0 : idToAngle(mtpaFormula(m.lambda, m.dl, i), i)
     }
 
-    // The d axis current of the firmware MTPA formula at current i, with dl = Lq - Ld. Near dl = 0 it divides
-    // by almost zero, so there it takes its limit.
+    // The d axis current of the firmware MTPA formula at current i, with dl = Lq - Ld, as the firmware computes
+    // it: (lambda - sqrt(lambda^2 + 8 * dl^2 * i^2)) / (4 * dl), without the division by dl, so that it goes to
+    // zero with dl
     function mtpaFormula(lambda, dl, i) {
-        if (Math.abs(dl) < 1e-9) {
-            return -dl * i * i / lambda
+        var rootSum = lambda + Math.sqrt(lambda * lambda + 8 * dl * dl * i * i)
+        return rootSum > 1e-9 ? -2 * dl * i * i / rootSum : 0
+    }
+
+    // The bits of the saturation compensation: what uses the saturation model in the firmware
+    property int satObserver: 1
+    property int satMtpa: 2
+    property int satDecoupling: 4
+    property int satKp: 8
+
+    function satBits() {
+        return mMcConf.hasParam("foc_sat_iq") && mMcConf.isParamBitfield("foc_sat_comp_mode") ?
+                    mMcConf.getParamInt("foc_sat_comp_mode") : 0
+    }
+
+    // The saturation model in the configuration as the fit holds it, when the firmware uses it for bit, or null
+    function configModel(bit) {
+        if (!(satBits() & bit)) {
+            return null
         }
-        return (lambda - Math.sqrt(lambda * lambda + 8 * dl * dl * i * i)) / (4 * dl)
+        var m = motor()
+        var inv = function(x) { return Math.abs(x) > 0.01 ? 1 / x : 0 }
+        return {lq0: m.lq, ld0: m.ld, iqInv: inv(mMcConf.getParamDouble("foc_sat_iq")),
+                idInv: inv(mMcConf.getParamDouble("foc_sat_id")), ixInv: inv(mMcConf.getParamDouble("foc_sat_ix")),
+                ik: mMcConf.hasParam("foc_sat_ik") ? Math.max(mMcConf.getParamDouble("foc_sat_ik"), 0) : 0}
     }
 
     // The angle in degrees from the q axis towards negative id of the d axis current id at current i
@@ -267,14 +296,14 @@ Item {
         return Math.asin(Math.max(-1, Math.min(1, -id / i))) * 180 / Math.PI
     }
 
-    // The inductance that the firmware observer uses at id and iq: the saturation compensation by the
-    // current, without the part that follows the observed flux linkage, and then the saliency
+    // The inductance that the firmware observer uses at id and iq: the q axis inductance of the saturation
+    // model when it is configured, or else the one between Ld and Lq with the angle of the current
     function firmwareL(m, id, iq) {
-        var l = m.l
-        var mode = mMcConf.getParamEnum("foc_sat_comp_mode")
-        if (mode === 1 || mode === 3) {
-            l -= l * Math.sqrt(id * id + iq * iq) * mMcConf.getParamDouble("foc_sat_comp") / mMcConf.getParamDouble("l_current_max")
+        var cm = configModel(satObserver)
+        if (cm) {
+            return lqAt(cm, id, iq)
         }
+        var l = m.l
         if (m.dl !== 0 && (Math.abs(id) > 0.1 || Math.abs(iq) > 0.1)) {
             l = l - m.dl / 2 + m.dl * iq * iq / (id * id + iq * iq)
         }
@@ -450,15 +479,21 @@ Item {
     }
 
     /*
-     * The saturation model with three currents, for the firmware: 1 / Lq grows linearly with |iq| and id,
-     * 1 / Ld with id, and the drop of the d axis flux with iq follows from the cross term of Lq, as the
-     * flux is reciprocal: d psi-d / d iq = d psi-q / d id. The exact integral of that has a log, and the
-     * mean of psi-q^2 and psi-q * Lq0 * iq is within 4 % of it until Lq has halved. f holds Lq0, Ld0 and
-     * the inverses of the currents, which are 0 when off. The denominators are limited, as beyond the
-     * measured currents they can reach zero.
+     * The saturation model with three currents and a knee, for the firmware: 1 / Lq grows linearly with id,
+     * and with |iq| above the knee current Ik, below which Lq stays nearly flat, 1 / Ld grows linearly with
+     * id, and the drop of the d axis flux with iq follows from the cross term of Lq, as the flux is
+     * reciprocal: d psi-d / d iq = d psi-q / d id. The exact integral of that has a log, and the mean of
+     * psi-q^2 and psi-q * Lq0 * iq is within 4 % of it until Lq has halved. f holds Lq0, Ld0, Ik and the
+     * inverses of the currents, which are 0 when off. The denominators are limited, as beyond the measured
+     * currents they can reach zero.
      */
     function lqAt(f, id, iq) {
-        return f.lq0 / Math.max(1 + Math.abs(iq) * f.iqInv + id * f.ixInv, 0.5)
+        return f.lq0 / Math.max(1 + kneeCurrent(f.ik, iq) * f.iqInv + id * f.ixInv, 0.5)
+    }
+
+    // sqrt(iq^2 + Ik^2) - Ik, which is |iq| without the knee, and grows with iq^2 / (2 Ik) below it
+    function kneeCurrent(ik, iq) {
+        return ik > 0 ? Math.sqrt(iq * iq + ik * ik) - ik : Math.abs(iq)
     }
 
     function ldAt(f, id) {
@@ -473,6 +508,101 @@ Item {
     function modelAt(f, id, iq) {
         var psiQ = lqAt(f, id, iq) * iq
         return [ldAt(f, id) * id + crossD(f, psiQ, iq), psiQ]
+    }
+
+    /*
+     * The incremental inductances of the model at id and iq, the change of the flux with the current, as the
+     * firmware computes them, see foc_sat_update. The current controllers and HFI see these. They fall faster
+     * with saturation than the apparent ones. Where a denominator is limited the inductance is constant.
+     * ldq is d psi-q / d id, which by reciprocity is about d psi-d / d iq.
+     */
+    function incModelAt(f, id, iq) {
+        var ik = f.ik > 0 ? f.ik : 0
+        var u = kneeCurrent(ik, iq) + ik
+        var dq = 1 + (u - ik) * f.iqInv + id * f.ixInv
+        var dd = 1 + id * f.idInv
+        var lq = f.lq0 / Math.max(dq, 0.5), ld = f.ld0 / Math.max(dd, 0.5)
+        var qLin = dq > 0.5
+        var knee = ik > 0 ? ik * (u - ik) * f.iqInv / u : 0
+        var dlq = qLin ? -lq * f.ixInv / dq : 0
+        return {lqq: qLin ? lq * (1 + id * f.ixInv - knee) / dq : lq, ldq: iq * dlq,
+                ldd: (dd > 0.5 ? ld / dd : ld) - iq * iq * (2 * lq + f.lq0) * f.ixInv / (4 * f.lq0) * dlq}
+    }
+
+    // The incremental inductances of the map at id and iq, by central differences over h, which is about one bin
+    // of the measurement, and one-sided at the edge of the map. Null outside of it.
+    function incMapAt(rays, id, iq, h) {
+        var c = mapAt(rays, id, iq)
+        if (!c) {
+            return null
+        }
+        var diff = function(plus, minus, comp) {
+            if (plus && minus) {
+                return (plus[comp] - minus[comp]) / (2 * h)
+            }
+            if (plus) {
+                return (plus[comp] - c[comp]) / h
+            }
+            return minus ? (c[comp] - minus[comp]) / h : NaN
+        }
+        var qp = mapAt(rays, id, iq + h), qm = mapAt(rays, id, iq - h)
+        var dp = mapAt(rays, id + h, iq), dm = mapAt(rays, id - h, iq)
+        return {lqq: diff(qp, qm, 1), ldd: diff(dp, dm, 0), ldq: diff(dp, dm, 1)}
+    }
+
+    // Points along the MTPA path angleOf(i), from 10 % to the largest measured current, with the incremental
+    // inductances of the map there, where the map reaches
+    function incPath(rays, ext, angleOf) {
+        var res = []
+        for (var n = 2; n <= 20; n++) {
+            var i = ext.iMax * n / 20
+            var a = angleOf(i) * Math.PI / 180
+            var id = -i * Math.sin(a), iq = i * Math.cos(a)
+            var inc = incMapAt(rays, id, iq, ext.iMax / 16)
+            if (inc) {
+                res.push({i: i, id: id, iq: iq, map: inc})
+            }
+        }
+        return res
+    }
+
+    /*
+     * The inductance that the firmware sets Kp of each axis of the current controller for, at id and iq, as
+     * {ld, lq}: the motor inductance, or with gain scheduling the incremental inductance of the axis, from the
+     * saturation model f when there is one, limited to between a quarter of and that at zero current, see
+     * control_2dof.
+     */
+    function kpL(m, id, iq, sched, f) {
+        if (!sched || !(m.l > 1e-9) || !(m.ld > 1e-9)) {
+            return {ld: m.l, lq: m.l}
+        }
+        var ld0 = f ? f.ld0 : m.ld, lq0 = f ? f.lq0 : m.lq
+        var inc = f ? incModelAt(f, id, iq) : {ldd: ld0, lqq: lq0}
+        return {ld: Math.min(Math.max(inc.ldd, 0.25 * ld0), ld0), lq: Math.min(Math.max(inc.lqq, 0.25 * lq0), lq0)}
+    }
+
+    // The bandwidth of the current controllers over the one they are tuned for, along a path from incPath:
+    // the inductance that Kp is set for over the incremental one of the map, as [min, max] for each axis
+    function bandwidthRange(path, m, sched, f) {
+        var r = {d: [Infinity, -Infinity], q: [Infinity, -Infinity]}
+        path.forEach(function(p) {
+            var kl = kpL(m, p.id, p.iq, sched, f)
+            if (p.map.ldd > 0) {
+                r.d = [Math.min(r.d[0], kl.ld / p.map.ldd), Math.max(r.d[1], kl.ld / p.map.ldd)]
+            }
+            if (p.map.lqq > 0) {
+                r.q = [Math.min(r.q[0], kl.lq / p.map.lqq), Math.max(r.q[1], kl.lq / p.map.lqq)]
+            }
+        })
+        return r
+    }
+
+    function rangeText(r) {
+        return isFinite(r[0]) ? r[0].toFixed(2) + "–" + r[1].toFixed(2) + "×" : "unknown"
+    }
+
+    function gainSched() {
+        return (satBits() & satKp) !== 0
     }
 
     // Solves a x = b by Gaussian elimination with pivoting, or null when singular
@@ -532,11 +662,13 @@ Item {
     }
 
     /*
-     * Fits the model to the measured points, the negative polarity mirrored to positive iq. On the q axis
-     * 1 / Lq is linear in Lq0, Iq and Ix, and on the d axis, with the cross term from that Ix, 1 / Ld in Ld0
-     * and Id. The weights turn the residuals of the inverse inductances into residuals of the flux. The
-     * lowest currents are left out, as the flux over the current is noisy there. Ix is also fitted to the
-     * drop of the d axis flux alone, which by reciprocity should agree.
+     * Fits the model to the measured points, the negative polarity mirrored to positive iq. Lq0 and Ld0 are
+     * held at those that the firmware takes from the motor inductance and its difference: the ones at zero
+     * current, which apply writes, or the configured ones when they were not measured. Then Lq0 / Lq - 1 is
+     * linear in 1 / Iq and 1 / Ix, and on the d axis, with the cross term from that Ix, Ld0 / Ld - 1 in 1 / Id.
+     * The weights turn the residuals into residuals of the flux. The lowest currents are left out, as the
+     * flux over the current is noisy there. Ix is also fitted to the drop of the d axis flux alone, which by
+     * reciprocity should agree.
      */
     function fitModel() {
         var ext = extent()
@@ -550,34 +682,74 @@ Item {
             .map(function(p) { return p.iq < 0 ? {id: p.id, iq: -p.iq, psiD: p.psiD, psiQ: -p.psiQ} : p })
         var useD = ext.dMax > 0.05 * s
 
-        var rows = []
-        pts.forEach(function(p) {
-            if (p.iq > 0.1 * s && p.psiQ > 0) {
-                rows.push({x: useD ? [1, p.iq / s, p.id / s] : [1, p.iq / s], y: p.iq / p.psiQ,
-                              w: Math.pow(p.psiQ * p.psiQ / p.iq, 2)})
-            }
-        })
-        var cq = rows.length > 3 ? wls(rows) : null
-        if (!cq || !(cq[0] > 0)) {
+        var c = configParams()
+        var measured = isFinite(c.l) && isFinite(c.dl)
+        var f = {lq0: measured ? c.lq : m.lq, ld0: measured ? c.ld : m.ld, l0Measured: measured,
+                 iqInv: 0, idInv: 0, ixInv: 0, ik: 0, ixInvD: NaN, useD: useD}
+        if (!(f.lq0 > 0) || !(f.ld0 > 0)) {
             return null
         }
-        var f = {lq0: 1 / cq[0], iqInv: cq[1] / cq[0] / s, ixInv: useD ? cq[2] / cq[0] / s : 0,
-                 ld0: m.ld, idInv: 0, ixInvD: NaN, useD: useD}
+
+        // For a knee current Ik, Lq0 / Lq - 1 is linear in 1 / Iq and 1 / Ix. Ik is searched for, up to 1.5 times
+        // the largest current, with that fit for each. It stays below 0.9 Iq, so that d psi-q / d iq stays
+        // positive at high current. A firmware with the saturation model but without the knee gets none.
+        var qPts = pts.filter(function(p) { return p.iq > 0.1 * s && p.psiQ > 0 })
+        if (qPts.length < 3) {
+            return null
+        }
+        var fitQ = function(ik) {
+            var rows = qPts.map(function(p) {
+                var g = kneeCurrent(ik, p.iq)
+                return {x: useD ? [g / s, p.id / s] : [g / s], y: f.lq0 * p.iq / p.psiQ - 1, w: Math.pow(p.psiQ * p.psiQ / p.iq, 2)}
+            })
+            var cq = wls(rows)
+            if (!cq || ik * cq[0] / s >= 0.9) {
+                return null
+            }
+            var cost = 0
+            rows.forEach(function(r) {
+                var e = r.y - r.x[0] * cq[0] - (useD ? r.x[1] * cq[1] : 0)
+                cost += r.w * e * e
+            })
+            return {cost: cost, ik: ik, iqInv: cq[0] / s, ixInv: useD ? cq[1] / s : 0}
+        }
+        var best = fitQ(0)
+        if (mMcConf.hasParam("foc_sat_ik") || !mMcConf.hasParam("foc_sat_iq")) {
+            var better = function(r) {
+                if (r && (!best || r.cost < best.cost)) {
+                    best = r
+                }
+            }
+            for (var k = 1; k <= 150; k++) {
+                better(fitQ(0.01 * s * k))
+            }
+            if (best && best.ik > 0) {
+                var ik0 = best.ik
+                for (k = -9; k <= 9; k++) {
+                    better(fitQ(ik0 + 0.001 * s * k))
+                }
+            }
+        }
+        if (!best) {
+            return null
+        }
+        f.iqInv = best.iqInv
+        f.ixInv = best.ixInv
+        f.ik = best.iqInv > 0 ? best.ik : 0
 
         if (useD) {
-            rows = []
+            var rows = []
             pts.forEach(function(p) {
                 if (Math.abs(p.id) > 0.1 * ext.dMax) {
                     var r = p.psiD - crossD(f, p.psiQ, p.iq)
                     if (r * p.id > 0) {
-                        rows.push({x: [1, p.id / s], y: p.id / r, w: Math.pow(r * r / p.id, 2)})
+                        rows.push({x: [p.id / s], y: f.ld0 * p.id / r - 1, w: Math.pow(r * r / p.id, 2)})
                     }
                 }
             })
-            var cd = rows.length > 2 ? wls(rows) : null
-            if (cd && cd[0] > 0) {
-                f.ld0 = 1 / cd[0]
-                f.idInv = cd[1] / cd[0] / s
+            var cd = rows.length > 1 ? wls(rows) : null
+            if (cd) {
+                f.idInv = cd[0] / s
             }
 
             var num = 0, den = 0
@@ -633,6 +805,23 @@ Item {
                 }
             }
         }
+
+        // Its incremental inductances against those of the map along that path, and the bandwidth of the current
+        // controllers with gain scheduling from them, and with the same Kp for both axes
+        var path = incPath(rays, ext, function(i) { return modelMtpaAngle(f, m, i) })
+        f.incErrQ = NaN
+        f.incErrD = NaN
+        path.forEach(function(p) {
+            var inc = incModelAt(f, p.id, p.iq)
+            if (p.map.lqq > 0) {
+                f.incErrQ = Math.max(isFinite(f.incErrQ) ? f.incErrQ : 0, Math.abs(inc.lqq / p.map.lqq - 1))
+            }
+            if (p.map.ldd > 0) {
+                f.incErrD = Math.max(isFinite(f.incErrD) ? f.incErrD : 0, Math.abs(inc.ldd / p.map.ldd - 1))
+            }
+        })
+        f.bwSched = bandwidthRange(path, m, true, f)
+        f.bwFixed = bandwidthRange(path, m, false, null)
         return f
     }
 
@@ -667,14 +856,14 @@ Item {
         if (!f) {
             return points.length > 0 ? "The model could not be fitted to these points." : ""
         }
-        var m = motor()
-        var s = "Model: Lq0 " + (f.lq0 * 1e6).toFixed(1) + " µH (config " + (m.lq * 1e6).toFixed(1) + "), Iq " + satCurrent(f.iqInv)
+        var s = "Saturation model: Iq " + satCurrent(f.iqInv) + (f.ik > 0 ? " above the knee at Ik " + f.ik.toFixed(0) + " A" : " without a knee")
         if (f.useD) {
-            s += ", Ix " + satCurrent(f.ixInv) + " (from the drop of ψd alone " + satCurrent(f.ixInvD) + ")" +
-                    ", Ld0 " + (f.ld0 * 1e6).toFixed(1) + " µH (config " + (m.ld * 1e6).toFixed(1) + "), Id " + satCurrent(f.idInv)
+            s += ", Ix " + satCurrent(f.ixInv) + " (from the drop of ψd alone " + satCurrent(f.ixInvD) + "), Id " + satCurrent(f.idInv)
         } else {
             s += ", the d axis was not measured"
         }
+        s += ", on Lq0 " + (f.lq0 * 1e6).toFixed(1) + " µH and Ld0 " + (f.ld0 * 1e6).toFixed(1) + " µH " +
+                (f.l0Measured ? "at zero current" : "from the configuration, as they were not measured")
         s += ". Largest error of the model " + (f.errQ * 100).toFixed(1) + " % on ψq and " + (f.errD * 100).toFixed(1) +
                 " % on ψd, of the largest flux change."
         if (isFinite(f.loss)) {
@@ -684,6 +873,14 @@ Item {
         if (isFinite(f.err)) {
             s += " With its inductance in the observer, along that path, the observer angle is off by up to " + f.err.toFixed(1) +
                     "°, at " + f.errAt.toFixed(0) + " A."
+        }
+        if (isFinite(f.incErrQ)) {
+            s += " Its incremental inductances there are within " + (f.incErrQ * 100).toFixed(0) + " % of the map on q" +
+                    (isFinite(f.incErrD) ? " and " + (f.incErrD * 100).toFixed(0) + " % on d" : "") +
+                    ", and with them in current controller gain scheduling the bandwidth is " + rangeText(f.bwSched.q) + " of the tuned one on q" +
+                    (isFinite(f.bwSched.d[0]) ? " and " + rangeText(f.bwSched.d) + " on d" : "") +
+                    ", against " + rangeText(f.bwFixed.q) + (isFinite(f.bwFixed.d[0]) ? " and " + rangeText(f.bwFixed.d) : "") +
+                    " with the same Kp for both axes."
         }
         return s
     }
@@ -743,28 +940,75 @@ Item {
         return res
     }
 
-    // The parameters that the measurement gives, as [name, value, scale, unit], only those that were measured
-    function changesFrom(c) {
+    // A saturation current to write from its inverse, 0 for off. The configuration holds up to 3000 A, and
+    // a q axis saturation current below zero would raise Lq with the current.
+    function satAmps(inv, positive) {
+        return Math.abs(inv) > 1 / 3000 && (!positive || inv > 0) ? 1 / inv : 0
+    }
+
+    /*
+     * The parameters that the measurement gives, as [name, value, scale, unit, enum], only those that were
+     * measured. With the fit also the saturation model, when the firmware has it: the three currents, the knee
+     * current, and its use for the observer, MTPA and the decoupling in the saturation compensation bits. Its
+     * use for the current controller Kp stays as it is. The fit holds Lq0 and Ld0 at those that the firmware
+     * will use. Without the d axis only Iq and the knee are fitted, and Id and Ix stay as they are.
+     */
+    function changesFrom(c, f) {
         var list = [["foc_motor_r", c.r, 1e3, "mΩ"], ["foc_motor_l", c.l, 1e6, "µH"], ["foc_motor_ld_lq_diff", c.dl, 1e6, "µH"],
                     ["foc_current_kp", c.kp, 1, ""], ["foc_current_ki", c.ki, 1, ""]]
+        if (f && mMcConf.hasParam("foc_sat_iq")) {
+            var iqSat = satAmps(f.iqInv, true)
+            list.push(["foc_sat_iq", iqSat, 1, "A"])
+            if (mMcConf.hasParam("foc_sat_ik")) {
+                list.push(["foc_sat_ik", iqSat > 0 ? Math.min(f.ik, 3000) : 0, 1, "A"])
+            }
+            if (f.useD) {
+                list.push(["foc_sat_id", satAmps(f.idInv, false), 1, "A"])
+                list.push(["foc_sat_ix", satAmps(f.ixInv, false), 1, "A"])
+            }
+            if (mMcConf.isParamBitfield("foc_sat_comp_mode")) {
+                list.push(["foc_sat_comp_mode", satBits() | satObserver | satMtpa | satDecoupling, 1, "", true])
+            }
+        }
         return list.filter(function(p) { return isFinite(p[1]) })
     }
 
     function changesText(changes) {
         var s = "<table cellpadding='3'><tr><th align='left'>Parameter</th><th align='right'>Now</th><th align='right'>New</th></tr>"
+        var val = function(p, x) {
+            if (p[4]) {
+                var names = mMcConf.getParamEnumNames(p[0]).filter(function(n, k) { return x & (1 << k) })
+                return names.length > 0 ? names.join(", ") : "None"
+            }
+            return (x * p[2]).toPrecision(4) + " " + p[3]
+        }
         changes.forEach(function(p) {
             var n = mMcConf.getLongName(p[0])
-            s += "<tr><td>" + (n ? n : p[0]) + "</td><td align='right'>" + (mMcConf.getParamDouble(p[0]) * p[2]).toPrecision(4) + " " + p[3] +
-                    "</td><td align='right'>" + (p[1] * p[2]).toPrecision(4) + " " + p[3] + "</td></tr>"
+            var now = p[4] ? mMcConf.getParamInt(p[0]) : mMcConf.getParamDouble(p[0])
+            s += "<tr><td>" + (n ? n : p[0]) + "</td><td align='right'>" + val(p, now) + "</td><td align='right'>" + val(p, p[1]) + "</td></tr>"
         })
-        return s + "</table><p>The motor configuration is written to the controller, as with the write button. The flux linkage " +
-                "and the other parameters stay as they are.</p>"
+        s += "</table><p>The motor configuration is written to the controller, as with the write button. The flux linkage " +
+                "and the other parameters stay as they are."
+        if (fit && !mMcConf.hasParam("foc_sat_iq")) {
+            s += " The firmware has no saturation model, which came with firmware 8.00."
+        } else if (fit) {
+            s += " The saturation model is used for the observer, MTPA and the current controller decoupling. Its use for " +
+                    "the current controller Kp stays as it is."
+            if (mMcConf.getParamEnum("foc_mtpa_mode") === 0) {
+                s += " MTPA is off, so it does not use the model."
+            }
+        }
+        return s + "</p>"
     }
 
     // Writes the measured parameters to the motor configuration, and the controller
     function applyConfig(changes) {
         changes.forEach(function(p) {
-            mMcConf.updateParamDouble(p[0], p[1], null)
+            if (p[4]) {
+                mMcConf.updateParamInt(p[0], p[1], null)
+            } else {
+                mMcConf.updateParamDouble(p[0], p[1], null)
+            }
         })
         mCommands.setMcconf(true)
         configInfo.text = configText(configParams())
@@ -976,6 +1220,34 @@ Item {
                 note: fit ? "The apparent inductances of the map and of the fitted model" : ""}
         }
 
+        if (tab === 6) {
+            // The incremental inductances along the firmware MTPA path, of the map and of the fitted model, and
+            // the bandwidth of the current controllers that follows with the configuration
+            var path = incPath(rays, ext, formulaAngle)
+            var incKeys = [["lqq", "Lqq = dψq / diq", 0], ["ldd", "Ldd = dψd / did", 4], ["ldq", "Ldq = dψq / did", 3]]
+            incKeys.forEach(function(key) {
+                series.push({name: key[1], color: plotColors[key[2]], line: true, dots: true,
+                                pts: path.filter(function(p) { return isFinite(p.map[key[0]]) })
+                                .map(function(p) { return [p.i, p.map[key[0]] * 1e6] })})
+                if (fit) {
+                    series.push({color: plotColors[key[2]], line: true, dash: true,
+                                    pts: path.map(function(p) { return [p.i, incModelAt(fit, p.id, p.iq)[key[0]] * 1e6] })})
+                }
+            })
+            if (fit) {
+                series.push({name: "Model, dashed", color: textColor, pts: []})
+            }
+            if (path.length > 0) {
+                var sched = gainSched()
+                var bw = bandwidthRange(path, m, sched, configModel(satKp))
+                note = "Current controller bandwidth over the tuned one " + rangeText(bw.q) + " on q" +
+                        (isFinite(bw.d[0]) ? " and " + rangeText(bw.d) + " on d" : "") +
+                        (sched ? ", with Kp of each axis from its incremental inductance" : "")
+            }
+            return {series: series, xLabel: "Current on the firmware MTPA path (A)", yLabel: "Incremental inductance (µH)",
+                fromZero: true, note: note}
+        }
+
         // The inductance that puts the observer angle on the rotor d axis is ψq / iq, along the currents
         // that the firmware MTPA commands. The error is the angle of ψ - L·i from the d axis with the
         // inductance of the firmware.
@@ -1010,10 +1282,6 @@ Item {
         if (need.length > 0) {
             note = "The firmware observer angle is off by up to " + errMax.toFixed(1) + "° at " + errAt.toFixed(0) + " A" +
                     (fit ? ", with the model " + errMod.toFixed(1) + "°" : "")
-            var mode = mMcConf.getParamEnum("foc_sat_comp_mode")
-            if (mode === 2 || mode === 3) {
-                note += ", without the part of the saturation compensation that follows the observed flux"
-            }
         }
         return {series: series, xLabel: "Current on the firmware MTPA path (A)", yLabel: "Observer inductance (µH)", fromZero: true, note: note}
     }
@@ -1152,7 +1420,7 @@ Item {
         // The fitted model, with the saturation currents in A and 0 when off
         if (fit) {
             var inv = function(x) { return Math.abs(x) < 1e-9 ? 0 : 1 / x }
-            res += "\nlq0," + fit.lq0 + "\nld0," + fit.ld0 + "\niq_sat," + inv(fit.iqInv) + "\nid_sat," + inv(fit.idInv) +
+            res += "\nlq0," + fit.lq0 + "\nld0," + fit.ld0 + "\niq_sat," + inv(fit.iqInv) + "\niq_knee," + fit.ik + "\nid_sat," + inv(fit.idInv) +
                     "\nix," + inv(fit.ixInv) + "\nix_from_psi_d," + inv(fit.ixInvD) + "\nerr_psi_q," + fit.errQ + "\nerr_psi_d," + fit.errD +
                     "\nmtpa_loss," + fit.loss + "\nobserver_err_deg," + fit.err + "\n"
         }
@@ -1209,7 +1477,7 @@ Item {
                 fitInfo.text = fitText(fit)
                 var cp = configParams()
                 configInfo.text = configText(cp)
-                configChanges = changesFrom(cp)
+                configChanges = changesFrom(cp, fit)
                 plot.requestPaint()
             }
         }
