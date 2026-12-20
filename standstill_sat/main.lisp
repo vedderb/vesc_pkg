@@ -1,9 +1,30 @@
 (import "sat_lib/sat_lib.bin" 'sat-lib)
 (load-native-lib sat-lib)
 
-(defun send-nums (tag nums)
-    (send-data (str-merge tag " " (str-join (map (fn (x) (str-from-n (to-float x) "%.6g")) nums) " ")))
+(def seq 0)
+(def acked 0)
+
+(defun ack (n) (setq acked n))
+
+; Sends with a sequence number until the UI acknowledges it, as send-data loses data on a short link
+; dropout. Gives up after 5 s, so that without the UI the run still ends and sets back the configuration.
+; Only for the run: the result items answer requests in the event handler, which also takes the acknowledges.
+(defun send-acked (str) {
+        (setq seq (+ seq 1))
+        (var tries 0)
+        (loopwhile (and (< acked seq) (< tries 25)) {
+                (send-data (str-merge (str-from-n seq) " " str))
+                (var t0 (systime))
+                (loopwhile (and (< acked seq) (< (secs-since t0) 0.2)) (sleep 0.01))
+                (setq tries (+ tries 1))
+        })
+})
+
+(defun nums-str (tag nums)
+    (str-merge tag " " (str-join (map (fn (x) (str-from-n (to-float x) "%.6g")) nums) " "))
 )
+
+(defun send-nums (tag nums) (send-data (nums-str tag nums)))
 
 ; Comparisons with more than two arguments are not chained in LispBM
 (defun busy () {
@@ -48,7 +69,7 @@
         (if (and r2 (> r2 0))
             {
                 (var r (/ (- (* r2 i2) (* r1 i1)) (- i2 i1)))
-                (send-nums "res" (list r i1 r1 i2 r2))
+                (send-acked (nums-str "res" (list r i1 r1 i2 r2)))
                 (if (> r 0) r -1)
             }
             -1
@@ -79,28 +100,28 @@
         (var res (if (> meas-res 0) (measure-res (if (> i-res i-lim) i-lim i-res)) 0))
         (var ran nil)
         (cond
-            ((< res 0) (send-nums "err" (list -6)))
+            ((< res 0) (send-acked (nums-str "err" (list -6))))
             ((ext-sat-start current current-d dirs ramp-ms align repeats settle-ms res) {
                 (sleep 0.05)
                 (var shown -1)
                 (loopwhile (busy) {
                         (var n (cdr (ext-sat-state)))
                         (if (not (= n shown)) {
-                                (send-nums "run" (list n total))
+                                (send-acked (nums-str "run" (list n total)))
                                 (setq shown n)
                         })
                         (sleep 0.1)
                 })
                 (var state (car (ext-sat-state)))
                 (setq ran t)
-                (if (not (= state 3)) (send-nums "err" (list state)))
+                (if (not (= state 3)) (send-acked (nums-str "err" (list state))))
             })
-            (t (send-nums "err" (list (car (ext-sat-state)))))
+            (t (send-acked (nums-str "err" (list (car (ext-sat-state))))))
         )
         (conf-set 'foc-sensor-mode sensor-mode)
         (conf-set 'm-invert-direction invert)
         ; With results the UI fetches them, see send-item
-        (send-data (if ran "results" "done"))
+        (send-acked (if ran "results" "done"))
 })
 
 (defun start (current current-d angles ramp-ms align repeats meas-res)

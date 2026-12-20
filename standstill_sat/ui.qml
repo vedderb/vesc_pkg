@@ -25,6 +25,7 @@ Item {
     // Rotor turn in degrees electrical above which the correction is too far off to apply Lq
     property real motionLimit: 30
     property bool running: false
+    property int lastSeq: 0
     property bool failed: false
     property var plotColors: ["#4fc3f7", "#81c784", "#ffb74d", "#e57373", "#ba68c8", "#fff176", "#4db6ac", "#f06292"]
     property string textColor: Utility.getAppHexColor("lightText")
@@ -106,7 +107,10 @@ Item {
                 Button {
                     Layout.fillWidth: true
                     text: "Stop"
-                    onClicked: sendCode("(stop)")
+                    onClicked: {
+                        sendCode("(stop)")
+                        stopRetry.start()
+                    }
                 }
 
                 Button {
@@ -211,11 +215,28 @@ Item {
         onAccepted: applyConfig(configChanges)
     }
 
+    // Stop is sent again until the run reports that it ended, as a short link dropout can lose it
+    Timer {
+        id: stopRetry
+        interval: 200
+        repeat: true
+        onTriggered: {
+            if (container.running && fetchItem < 0) {
+                sendCode("(stop)")
+            } else {
+                stop()
+            }
+        }
+    }
+
     function sendCode(str) {
         mCommands.sendCustomAppData(str + "\0")
     }
 
     function start() {
+        // Otherwise a Stop still being sent could stop the new run
+        stopRetry.stop()
+        lastSeq = 0
         points = []
         dirs = []
         info = null
@@ -1670,6 +1691,17 @@ Item {
         function onCustomAppDataReceived(data) {
             // Strings from LispBM end with a null
             var str = data.toString().replace(/\0/g, "")
+            // Messages of the run start with a sequence number, which is acknowledged also when it repeats
+            // because the acknowledge was lost, but handled only once
+            var seq = parseInt(str)
+            if (!isNaN(seq)) {
+                sendCode("(ack " + seq + ")")
+                if (!(seq > lastSeq)) {
+                    return
+                }
+                lastSeq = seq
+                str = str.substring(str.indexOf(" ") + 1)
+            }
             var v = str.split(" ").slice(1).map(parseFloat)
 
             // Result items start with their index, and one that was asked for again can come twice
