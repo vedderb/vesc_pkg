@@ -527,7 +527,8 @@ static lbm_value float_list(const float *v, int n) {
 
 // (ext-cal-start op motor-type f-zv l ld-lq-diff r flux-linkage kp ki mag-vd-max max-duty
 //  current-max current-max-scale current-min current-min-scale abs-current-max dead-time-us)
-// op is 1 for LC-HFI and 2 for the flux observer. The rest is the motor configuration.
+// op is 1 for LC-HFI and 2 for the flux observer. The rest is the motor configuration as conf-get
+// returns it, with l and ld-lq-diff in uH, r in mOhm and flux-linkage in mWb.
 static lbm_value ext_start(lbm_value *args, lbm_uint argn) {
 	data *d = (data *)ARG;
 	if (argn != START_ARGS) {
@@ -549,10 +550,11 @@ static lbm_value ext_start(lbm_value *args, lbm_uint argn) {
 	d->op = op;
 	d->motor_type = (int)v[1];
 	d->f_zv = v[2];
-	d->l = v[3];
-	d->ld_lq_diff = v[4];
-	d->r = v[5];
-	d->pm = v[6];
+	// Divided, as a product with 1e-6f or 1e-3f misses the configured value more often
+	d->l = v[3] / 1e6f;
+	d->ld_lq_diff = v[4] / 1e6f;
+	d->r = v[5] / 1e3f;
+	d->pm = v[6] / 1e3f;
 	d->kp = v[7];
 	d->ki = v[8];
 	d->mag_vd_max = v[9];
