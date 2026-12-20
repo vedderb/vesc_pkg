@@ -476,7 +476,7 @@ Item {
             series.push({name: "Model, configured", pts: curve(cf), color: plotColors[2], line: true})
             series.push({name: "Pulse Lq", pts: curve({lq: l.lq, leak: l.lq, knee: 0}), color: plotColors[4], line: true, dash: true})
             note = "Magnet flux " + (pm * 1e3).toFixed(2) + " mWb"
-            return {series: series, xLabel: "Iq (A)", yLabel: tab === 0 ? "ψq (mWb)" : "Lq secant (µH)", note: note, fromZero: true}
+            return {series: series, xLabel: "Iq (A)", yLabel: tab === 0 ? "ψq (mWb)" : "Lq secant (µH)", note: note, fromZero: tab === 0}
         }
         var c = configLcHfi()
         var mine = res && op === opLcHfi && res.code === 0
