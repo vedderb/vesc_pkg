@@ -87,6 +87,8 @@ typedef struct {
 	float current, current_d, i_align, t_ramp, t_settle;
 	int n_dirs, repeats, motor, n_settle;
 	float res, ind, psim, dt, align_phase, k_motion;
+	// The resistance from the start arguments, or 0 for the one in the configuration
+	float res_arg;
 
 	run_t run;
 	// Allocated for the number of angles, as it is the most of the memory
@@ -422,7 +424,7 @@ static float fit_motion(data *d) {
 static void measure(data *d) {
 	VESC_IF->mc_select_motor_thread(d->motor);
 
-	d->res = VESC_IF->get_cfg_float(CFG_PARAM_foc_motor_r);
+	d->res = d->res_arg > 0.0 ? d->res_arg : VESC_IF->get_cfg_float(CFG_PARAM_foc_motor_r);
 	d->ind = VESC_IF->get_cfg_float(CFG_PARAM_foc_motor_l);
 	d->psim = VESC_IF->get_cfg_float(CFG_PARAM_foc_motor_flux_linkage);
 	d->k_motion = 0.0;
@@ -515,8 +517,8 @@ static void thd(void *arg) {
 static lbm_value ext_start(lbm_value *args, lbm_uint argn) {
 	data *d = (data*)ARG;
 
-	if (argn < 2 || argn > 7) {
-		VESC_IF->lbm_set_error_reason("Format: (ext-sat-start current current-d optAngles optRampMs optAlignCurrent optRepeats optSettleMs)");
+	if (argn < 2 || argn > 8) {
+		VESC_IF->lbm_set_error_reason("Format: (ext-sat-start current current-d optAngles optRampMs optAlignCurrent optRepeats optSettleMs optRes)");
 		return VESC_IF->lbm_enc_sym_eerror;
 	}
 
@@ -565,6 +567,7 @@ static lbm_value ext_start(lbm_value *args, lbm_uint argn) {
 	d->repeats = repeats < 1 ? 1 : (repeats > 100 ? 100 : repeats);
 
 	d->t_settle = fmaxf(argn > 6 ? VESC_IF->lbm_dec_as_float(args[6]) : 2.0, 0.0) * 1e-3;
+	d->res_arg = argn > 7 ? VESC_IF->lbm_dec_as_float(args[7]) : 0.0;
 
 	const int motor = VESC_IF->mc_get_motor_thread();
 	d->motor = motor > 0 ? motor : 1;

@@ -17,6 +17,7 @@ Item {
     property var dirs: []
     property var info: null
     property var fit: null
+    property var resMeas: null
     property bool running: false
     property bool failed: false
     property var plotColors: ["#4fc3f7", "#81c784", "#ffb74d", "#e57373", "#ba68c8", "#fff176", "#4db6ac", "#f06292"]
@@ -82,6 +83,8 @@ Item {
                 Param { label: lbl4; id: alignCurrent; from: 1; to: 1000; value: 10 }
                 Label { id: lbl5; text: "Repeats"; tip: "Runs at each angle that are averaged, each with the rotor at another position. One run takes about half a second, most of it aligning the rotor." }
                 Param { label: lbl5; id: repeats; from: 1; to: 50; value: 5 }
+                Label { id: lbl7; text: "Measure Resistance"; tip: "Measures the resistance before the run, from the voltage at two DC currents up to half of the current, and uses it in place of the one in the configuration. The flux is the integral of the voltage less the resistance times the current, so the resistance of the motor as it is now, warm or cold, makes the map more accurate." }
+                CheckBox { id: measRes; checked: true }
             }
 
             RowLayout {
@@ -129,6 +132,15 @@ Item {
                 wrapMode: Text.WordWrap
             }
 
+            Text {
+                id: configInfo
+                Layout.fillWidth: true
+                visible: text !== ""
+                color: textColor
+                wrapMode: Text.WordWrap
+                textFormat: Text.RichText
+            }
+
             TabBar {
                 id: tabs
                 Layout.fillWidth: true
@@ -169,12 +181,18 @@ Item {
         dirs = []
         info = null
         fit = null
+        resMeas = null
         fitInfo.text = ""
+        configInfo.text = ""
         running = true
         failed = false
+        if (measRes.checked) {
+            setStatus("Measuring the resistance")
+        }
         plot.requestPaint()
         sendCode("(start " + current.value + " " + currentD.value + " " + angles.value + " " +
-                 (rampMs.value / 10).toFixed(1) + " " + alignCurrent.value + " " + repeats.value + ")")
+                 (rampMs.value / 10).toFixed(1) + " " + alignCurrent.value + " " + repeats.value + " " +
+                 (measRes.checked ? 1 : 0) + ")")
     }
 
     // The machine parameters in the configuration, for the model lines
@@ -635,6 +653,107 @@ Item {
         return s
     }
 
+    /*
+     * The inductance at zero current on one axis, from the measured angle j on it: the slope at zero of a
+     * cubic through zero, fitted to the flux of both polarities up to 30 % of the largest current iMax. The
+     * even term takes up the asymmetry of the d axis, where positive id saturates the iron that the magnets
+     * already load. Null without points on both sides.
+     */
+    function lowInductance(j, qAxis, iMax) {
+        var rows = []
+        var pos = false, neg = false
+        points.forEach(function(p) {
+            var x = qAxis ? p.iq : p.id
+            if (p.dir === j && Math.abs(x) > 0.02 * iMax && Math.abs(x) <= 0.3 * iMax) {
+                var u = x / iMax
+                rows.push({x: [u, u * u, u * u * u], y: qAxis ? p.psiQ : p.psiD, w: 1})
+                if (x > 0) {
+                    pos = true
+                } else {
+                    neg = true
+                }
+            }
+        })
+        if (rows.length < 4 || !pos || !neg) {
+            return null
+        }
+        var c = wls(rows)
+        return c && c[0] > 0 ? c[0] / iMax : null
+    }
+
+    /*
+     * The parameters of the motor configuration that do not model saturation, from the measurement, next to
+     * the configured ones. The inductances are those at zero current, as the motor detection measures them,
+     * and the current controller gains follow from them as the detection sets them, with the time constant
+     * that the current controller has now. The flux linkage needs the motor turning, as at standstill the
+     * magnets induce no voltage.
+     */
+    function configParams() {
+        var ext = extent()
+        var res = {r: resMeas ? resMeas.r : NaN, lq: NaN, ld: NaN, iFit: 0.3 * ext.iMax}
+        if (ext.iMax > 0) {
+            var jq = dirAt(0), jd = dirAt(90)
+            var lq = jq >= 0 ? lowInductance(jq, true, ext.iMax) : null
+            var ld = jd >= 0 ? lowInductance(jd, false, ext.iMax) : null
+            res.lq = lq === null ? NaN : lq
+            res.ld = ld === null ? NaN : ld
+        }
+        res.l = 0.5 * (res.ld + res.lq)
+        res.dl = res.lq - res.ld
+        var lConf = mMcConf.getParamDouble("foc_motor_l")
+        var kpConf = mMcConf.getParamDouble("foc_current_kp")
+        res.tau = kpConf > 0 && lConf > 0 ? lConf / kpConf : NaN
+        res.kp = res.l / res.tau
+        res.ki = res.r / res.tau
+        return res
+    }
+
+    function configText(c) {
+        if (!resMeas && points.length === 0) {
+            return ""
+        }
+        var fmt = function(x, scale, unit) {
+            return isFinite(x) ? (x * scale).toPrecision(4) + (unit ? " " + unit : "") : "–"
+        }
+        var name = function(p) {
+            var n = mMcConf.getLongName(p)
+            return n ? n : p
+        }
+        var rows = [
+            [name("foc_motor_r"), fmt(c.r, 1e3, "mΩ"), fmt(mMcConf.getParamDouble("foc_motor_r"), 1e3, "mΩ")],
+            [name("foc_motor_l"), fmt(c.l, 1e6, "µH"), fmt(mMcConf.getParamDouble("foc_motor_l"), 1e6, "µH")],
+            [name("foc_motor_ld_lq_diff"), fmt(c.dl, 1e6, "µH"), fmt(mMcConf.getParamDouble("foc_motor_ld_lq_diff"), 1e6, "µH")],
+            [name("foc_current_kp"), fmt(c.kp, 1, ""), fmt(mMcConf.getParamDouble("foc_current_kp"), 1, "")],
+            [name("foc_current_ki"), fmt(c.ki, 1, ""), fmt(mMcConf.getParamDouble("foc_current_ki"), 1, "")],
+            [name("foc_motor_flux_linkage"), "needs rotation", fmt(mMcConf.getParamDouble("foc_motor_flux_linkage"), 1e3, "mWb")],
+            [name("foc_observer_gain"), "from the flux linkage", fmt(mMcConf.getParamDouble("foc_observer_gain"), 1e-6, "")]
+        ]
+        var s = "<table cellpadding='3'><tr><th align='left'>Motor configuration</th><th align='right'>Measured</th>" +
+                "<th align='right'>Configured</th></tr>"
+        rows.forEach(function(r) {
+            s += "<tr><td>" + r[0] + "</td><td align='right'>" + r[1] + "</td><td align='right'>" + r[2] + "</td></tr>"
+        })
+        s += "</table>"
+
+        var notes = []
+        if (isFinite(c.lq) || isFinite(c.ld)) {
+            notes.push("Inductance at zero current, Lq " + fmt(c.lq, 1e6, "µH") + " and Ld " + fmt(c.ld, 1e6, "µH") +
+                       ", from the flux up to " + c.iFit.toFixed(0) + " A." + (isFinite(c.ld) ? "" : " The d axis was not measured."))
+        }
+        if (resMeas) {
+            notes.push("Resistance from the slope of the voltage between " + resMeas.i1.toFixed(1) + " and " + resMeas.i2.toFixed(1) +
+                       " A. The voltage over the current at " + resMeas.i2.toFixed(1) + " A, as the motor detection measures it, gives " +
+                       fmt(resMeas.r2, 1e3, "mΩ") + ": the rest is " + ((resMeas.r2 - resMeas.r) * resMeas.i2).toFixed(3) +
+                       " V that does not grow with the current, from the dead time.")
+        } else {
+            notes.push("The resistance was not measured, and the map used the configured one.")
+        }
+        if (isFinite(c.tau)) {
+            notes.push("Kp and Ki keep the time constant of the current controller now, " + (c.tau * 1e6).toFixed(0) + " µs.")
+        }
+        return s + "<p>" + notes.join(" ") + "</p>"
+    }
+
     function setStatus(str) {
         var s = str
         var meas = dirs.filter(function(d) { return d && d.target > 0 })
@@ -955,6 +1074,16 @@ Item {
             res += "\ndt," + info.dt + "\nsettle," + info.settle + "\n"
         }
 
+        // The parameters of the motor configuration, empty where not measured
+        var c = configParams()
+        var num = function(x) { return isFinite(x) ? x : "" }
+        res += "\nfoc_motor_r," + num(c.r) + "\nfoc_motor_l," + num(c.l) + "\nfoc_motor_ld_lq_diff," + num(c.dl) +
+                "\nfoc_current_kp," + num(c.kp) + "\nfoc_current_ki," + num(c.ki) + "\nlq_zero_current," + num(c.lq) +
+                "\nld_zero_current," + num(c.ld) + "\n"
+        if (resMeas) {
+            res += "res_i1," + resMeas.i1 + "\nres_r1," + resMeas.r1 + "\nres_i2," + resMeas.i2 + "\nres_r2," + resMeas.r2 + "\n"
+        }
+
         // The fitted model, with the saturation currents in A and 0 when off
         if (fit) {
             var inv = function(x) { return Math.abs(x) < 1e-9 ? 0 : 1 / x }
@@ -978,7 +1107,8 @@ Item {
     }
 
     property var errors: ({"-1": "Stopped", "-2": "Stopped by a fault", "-3": "Timed out waiting for the control loop",
-                           "-4": "The firmware is too old", "-5": "The resistance takes all of the voltage at this current"})
+                           "-4": "The firmware is too old", "-5": "The resistance takes all of the voltage at this current",
+                           "-6": "The resistance measurement failed, by a fault or as the voltage did not grow with the current"})
 
     Connections {
         target: mCommands
@@ -995,6 +1125,9 @@ Item {
                 var d = dirs.slice()
                 d[v[0]] = {angle: v[1], target: v[2], peak: v[3], ramp: v[4], driftPar: v[5], driftPerp: v[6], duty: v[7], motion: v[8]}
                 dirs = d
+            } else if (str.startsWith("res ")) {
+                resMeas = {r: v[0], i1: v[1], r1: v[2], i2: v[3], r2: v[4]}
+                setStatus("Resistance " + (v[0] * 1e3).toPrecision(4) + " mΩ")
             } else if (str.startsWith("info ")) {
                 info = {dt: v[0], settle: v[1], nDirs: v[2]}
             } else if (str.startsWith("run ")) {
@@ -1009,6 +1142,7 @@ Item {
                 }
                 fit = fitModel()
                 fitInfo.text = fitText(fit)
+                configInfo.text = configText(configParams())
                 plot.requestPaint()
             }
         }

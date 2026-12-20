@@ -23,10 +23,12 @@ During the measurement the sensor mode is set to sensorless and the direction in
 
 The current controller lags the ramp, with the time constant L / kp. The next run scales the current command until the peak reaches the set current, within the motor current limit. With a slow current controller, such as the time constant of 1 ms that the detection uses by default, and short ramps, the peaks stay below the set current, which the status shows. Before and after the triangles the current is left to settle for five time constants.
 
+With Measure Resistance on, the resistance is measured first and used in the integral in place of the one in the configuration. The flux is the integral of v - R * i, so the error of R adds to it, most of all at low current: in the simulation a resistance 10 % off moved the inductance at zero current by 6 to 10 %, and 2 % off by 1 to 2 %. The measurement is the one of the motor detection, the voltage at a DC current, at two currents: the larger of the align current and half of the current, within the motor current limit, and half of that. The slope between them is the resistance. The dead time adds a voltage that does not grow with the current, which the voltage over the current at one current, as the detection measures it, includes. When the measurement fails, by a fault or as the voltage does not grow with the current, nothing is run.
+
 ## UI
 
 * **Start:** aligns the rotor and runs the triangles at each angle, repeated and averaged.
-* **Copy CSV:** copies all points, the information of each angle, the fitted model and the map on a grid to the clipboard.
+* **Copy CSV:** copies all points, the information of each angle, the motor configuration parameters, the fitted model and the map on a grid to the clipboard.
 
 The plots:
 
@@ -38,6 +40,17 @@ The plots:
 * **Model:** the apparent inductances of the map next to those of the fitted model, dashed, see below. The MTPA Angle plot also shows the angle that the firmware MTPA formula settles at with the model.
 
 Between the angles the map is interpolated along the measured rays, linearly in the current and with a cubic spline across the angle. It only reaches the currents that each angle measured.
+
+## Motor Configuration
+
+After a run a table shows the parameters of the motor configuration that do not model saturation, measured, next to the configured ones:
+
+* **Motor Resistance:** the slope of the voltage between the two currents, when Measure Resistance is on. The note gives the voltage over the current at the larger one, as the detection would measure it, and the voltage from the dead time that makes the difference.
+* **Motor Inductance and Inductance Difference:** (Ld + Lq) / 2 and Lq - Ld at zero current, as in the configuration. Each is the slope at zero of a cubic through zero, fitted to the flux on its axis for both polarities up to 30 % of the largest current. The even term takes up the asymmetry of the d axis, where positive id saturates the iron that the magnets already load. In the simulation that was within 0.5 % of the true value with the exact resistance. The motor detection measures the inductance with short voltage pulses, at a higher frequency, where eddy currents in the iron can make it lower than here.
+* **Current KP and KI:** L / tau and R / tau, as the detection sets them, with the time constant tau that the current controller has now, the configured L over Kp.
+* **Flux Linkage and Observer Gain:** not measured. At standstill the magnets induce no voltage, so the map only has the change of the flux with the current. The observer gain follows from the flux linkage.
+
+The pole pairs need rotation too. The fitted model below has its own Lq0 and Ld0, the best fit over all currents, which can differ from the values at zero current.
 
 ## Model
 
@@ -69,10 +82,10 @@ The native library in sat_lib provides these extensions, which main.lisp uses.
 #### ext-sat-start
 
 ```clj
-(ext-sat-start current current-d optAngles optRampMs optAlignCurrent optRepeats optSettleMs)
+(ext-sat-start current current-d optAngles optRampMs optAlignCurrent optRepeats optSettleMs optRes)
 ```
 
-Starts a measurement in the background and returns t, or nil if one is running already or the firmware is too old. current is the largest current and current-d the largest d axis current in A. optAngles is the number of angles from the q axis to the negative d axis, 1 to 10 (default 7), optRampMs the time of each ramp in milliseconds (default 1), optAlignCurrent the current that aligns the rotor (default a quarter of the larger current), optRepeats the number of runs at each angle (default 5) and optSettleMs the time for the current to settle at zero before and after the triangles (default 2).
+Starts a measurement in the background and returns t, or nil if one is running already or the firmware is too old. current is the largest current and current-d the largest d axis current in A. optAngles is the number of angles from the q axis to the negative d axis, 1 to 10 (default 7), optRampMs the time of each ramp in milliseconds (default 1), optAlignCurrent the current that aligns the rotor (default a quarter of the larger current), optRepeats the number of runs at each angle (default 5), optSettleMs the time for the current to settle at zero before and after the triangles (default 2) and optRes the resistance in ohm for the integral, or 0 for the one in the configuration (default 0).
 
 #### ext-sat-stop
 

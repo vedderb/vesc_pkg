@@ -27,10 +27,29 @@
         (send-nums "info" info)
 })
 
+; The resistance from the voltage at two DC currents, the same measurement as in the motor detection, which
+; gives the voltage over the current. The dead time adds a voltage that does not grow with the current, so
+; that this is above the resistance, the more so the lower the current. The slope between the two leaves it
+; out. Sends (res slope i1 r1 i2 r2) and returns the slope, or -1 when a measurement failed.
+(defun measure-res (i2) {
+        (var i1 (* 0.5 i2))
+        (var r1 (conf-measure-res i1 1000))
+        (var r2 (if (and r1 (> r1 0)) (conf-measure-res i2 1000) -1))
+        (if (and r2 (> r2 0))
+            {
+                (var r (/ (- (* r2 i2) (* r1 i1)) (- i2 i1)))
+                (send-nums "res" (list r i1 r1 i2 r2))
+                (if (> r 0) r -1)
+            }
+            -1
+        )
+})
+
 ; Aligns the rotor and runs current triangles at angles evenly from the q axis to the negative d axis,
 ; repeats times each. The current is at most current, and its d component at most current-d. With
-; current-d at 0 only the q axis is measured.
-(defun run (current current-d angles ramp-ms align repeats) {
+; current-d at 0 only the q axis is measured. With meas-res above 0 the resistance is measured first, at up to
+; half of the current, and used in place of the one in the configuration.
+(defun run (current current-d angles ramp-ms align repeats meas-res) {
         (var dirs (if (> current-d 0) angles 1))
         (var total (* repeats dirs))
         ; HFI would add its pulses to the open loop current, and with the direction inverted the angles
@@ -44,8 +63,13 @@
         ; current.
         (var kp (conf-get 'foc-current-kp))
         (var settle-ms (if (> kp 0) (* 5e-3 (/ (conf-get 'foc-motor-l) kp)) 2.0))
-        (if (ext-sat-start current current-d dirs ramp-ms align repeats settle-ms)
-            {
+        ; The resistance measurement sets the current without the motor current limit
+        (var i-res (if (> align (* 0.5 current)) align (* 0.5 current)))
+        (var i-lim (conf-get 'l-current-max))
+        (var res (if (> meas-res 0) (measure-res (if (> i-res i-lim) i-lim i-res)) 0))
+        (cond
+            ((< res 0) (send-nums "err" (list -6)))
+            ((ext-sat-start current current-d dirs ramp-ms align repeats settle-ms res) {
                 (sleep 0.05)
                 (var shown -1)
                 (loopwhile (busy) {
@@ -59,16 +83,16 @@
                 (var state (car (ext-sat-state)))
                 (send-results)
                 (if (not (= state 3)) (send-nums "err" (list state)))
-            }
-            (send-nums "err" (list (car (ext-sat-state))))
+            })
+            (t (send-nums "err" (list (car (ext-sat-state)))))
         )
         (conf-set 'foc-sensor-mode sensor-mode)
         (conf-set 'm-invert-direction invert)
         (send-data "done")
 })
 
-(defun start (current current-d angles ramp-ms align repeats)
-    (spawn run current current-d angles ramp-ms align repeats)
+(defun start (current current-d angles ramp-ms align repeats meas-res)
+    (spawn run current current-d angles ramp-ms align repeats meas-res)
 )
 
 (defun stop () (ext-sat-stop))
