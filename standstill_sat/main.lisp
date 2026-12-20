@@ -26,21 +26,22 @@
 
 (defun send-nums (tag nums) (send-data (nums-str tag nums)))
 
-; Comparisons with more than two arguments are not chained in LispBM
+; Comparisons with more than two arguments are not chained in LispBM. 4 waits for the rotor to be locked.
 (defun busy () {
         (var state (car (ext-sat-state)))
-        (and (> state 0) (< state 3))
+        (or (= state 4) (and (> state 0) (< state 3)))
 })
 
 ; Item k of the results. The UI fetches them one at a time and asks again when an answer is lost, as the link
 ; drops messages that come faster than it sends. First every bin of every angle and polarity as
 ; (pt k angle-index polarity bin id iq psi-d psi-q n raw-psi-d raw-psi-q), without the values when the bin has no
 ; data, then each angle as (dir k index angle target peak ramp drift-par drift-perp duty motion swing),
-; (info k dt settle-time angles k-motion trace-length order), the trace of the first run on the q axis as
-; (tr k time ref i-par i-perp psi-par disp) and last (end k).
+; (info k dt settle-time angles k-motion trace-length order repeats-logged locked), the trace of the first run on
+; the q axis as (tr k time ref i-par i-perp psi-par disp), the polarity difference on the q axis of each repeat as
+; (rep k position order side psi-d...) and last (end k).
 (defun n-items () {
         (var info (ext-sat-info))
-        (+ (* (to-i (ix info 2)) 33) (to-i (ix info 4)) 2)
+        (+ (* (to-i (ix info 2)) 33) (to-i (ix info 4)) (to-i (ix info 6)) 2)
 })
 
 (defun send-item (k) {
@@ -57,8 +58,14 @@
             ((< k (+ n-pts n-dirs)) (send-nums "dir" (append (list k (- k n-pts)) (ext-sat-dir (- k n-pts)))))
             ((= k (+ n-pts n-dirs)) (send-nums "info" (cons k info)))
             (t {
-                    (var tr (ext-sat-trace (- k n-pts n-dirs 1)))
-                    (send-nums (if tr "tr" "end") (cons k tr))
+                    (var j (- k n-pts n-dirs 1))
+                    (var tr (ext-sat-trace j))
+                    (var rep (ext-sat-rep (- j (to-i (ix info 4)))))
+                    (cond
+                        (tr (send-nums "tr" (cons k tr)))
+                        (rep (send-nums "rep" (cons k rep)))
+                        (t (send-nums "end" (list k)))
+                    )
             })
         )
 })
@@ -85,8 +92,9 @@
 ; repeats times each. The current is at most current, and its d component at most current-d. With
 ; current-d at 0 only the q axis is measured. With meas-res above 0 the resistance is measured first, at up to
 ; half of the current, and used in place of the one in the configuration. order is 1 for the triangles positive
-; first, -1 negative first and 0 alternating between the repeats.
-(defun run (current current-d angles ramp-ms align repeats meas-res order) {
+; first, -1 negative first and 0 alternating between the repeats. With locked at 1 the rotor is aligned once and
+; held until (cont), so that it can be locked there for all repeats.
+(defun run (current current-d angles ramp-ms align repeats meas-res order locked) {
         (var dirs (if (> current-d 0) angles 1))
         (var total (* repeats dirs))
         ; HFI would add its pulses to the open loop current, and with the direction inverted the angles
@@ -107,13 +115,15 @@
         (var ran nil)
         (cond
             ((< res 0) (send-acked (nums-str "err" (list -6))))
-            ((ext-sat-start current current-d dirs ramp-ms align repeats settle-ms res order) {
+            ((ext-sat-start current current-d dirs ramp-ms align repeats settle-ms res order locked) {
                 (sleep 0.05)
-                (var shown -1)
+                (var shown -2)
                 (loopwhile (busy) {
-                        (var n (cdr (ext-sat-state)))
+                        ; -1 while the rotor is being locked, so that the run is shown again after it
+                        (var s (ext-sat-state))
+                        (var n (if (= (car s) 4) -1 (cdr s)))
                         (if (not (= n shown)) {
-                                (send-acked (nums-str "run" (list n total)))
+                                (send-acked (if (< n 0) "lock" (nums-str "run" (list n total))))
                                 (setq shown n)
                         })
                         (sleep 0.1)
@@ -130,11 +140,13 @@
         (send-acked (if ran (nums-str "results" (list (n-items))) "done"))
 })
 
-(defun start (current current-d angles ramp-ms align repeats meas-res order)
-    (spawn run current current-d angles ramp-ms align repeats meas-res order)
+(defun start (current current-d angles ramp-ms align repeats meas-res order locked)
+    (spawn run current current-d angles ramp-ms align repeats meas-res order locked)
 )
 
 (defun stop () (ext-sat-stop))
+
+(defun cont () (ext-sat-continue))
 
 (defun event-handler ()
     (loopwhile t

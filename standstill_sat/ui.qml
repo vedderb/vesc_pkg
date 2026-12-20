@@ -20,11 +20,15 @@ Item {
     property var resMeas: null
     // The first run on the q axis, sample by sample
     property var trace: []
+    // The polarity difference of psi-d on the q axis in each repeat, see ext-sat-rep
+    property var reps: []
     // The parameters that apply writes, from the last measurement
     property var configChanges: []
     // Rotor turn in degrees electrical above which the correction is too far off to apply Lq
     property real motionLimit: 30
     property bool running: false
+    // The rotor is aligned and held for locking, and Start continues the run
+    property bool waitLock: false
     property int lastSeq: 0
     property bool failed: false
     property var plotColors: ["#4fc3f7", "#81c784", "#ffb74d", "#e57373", "#ba68c8", "#fff176", "#4db6ac", "#f06292"]
@@ -61,6 +65,17 @@ Item {
     // The d axis current levels of the plots, as fractions of the largest that was measured
     property var levels: [0, 0.25, 0.5, 0.75]
 
+    // The levels of id for the lines of Lq, negative and then positive, as with Ixx Lq falls with id of either
+    // sign. Each size has its colour, dotted at positive id.
+    function idLevels(ext) {
+        var res = levels.map(function(f, k) { return {id: -f * ext.dMax, color: plotColors[k]} })
+        return res.concat(levels.slice(1).map(function(f, k) { return {id: f * ext.dMax, color: plotColors[k + 1], dot: true} }))
+    }
+
+    function idName(id) {
+        return "id = " + (id > 0 ? "+" : "") + id.toFixed(0) + " A"
+    }
+
     // Scrolls when there is no room for the plot, such as in portrait on a phone
     ScrollView {
         id: scroll
@@ -96,6 +111,8 @@ Item {
                 CheckBox { id: measRes; checked: true }
                 Label { id: lbl8; text: "Triangle Order"; tip: "Positive, negative, negative and positive, or negative, positive, positive and negative. The polarities of the q axis should give the same d axis flux, and on a rotor that turns during the run they differed with the order rather than the current, as the motion correction is only approximate. Alternating changes the order with each repeat, so that an even number of repeats cancels that." }
                 ComboBox { id: triOrder; Layout.fillWidth: true; model: ["Alternating", "Positive First", "Negative First"] }
+                Label { id: lbl9; text: "Locked Rotor"; tip: "Aligns the rotor once while it is free and holds it there with the align current for up to 60 seconds, to lock it, and then runs every repeat at that position. The rotor does not turn during the runs then, so there is no motion correction and the ramps can be longer, but the repeats do not average over the rotor position." }
+                CheckBox { id: locked; checked: false }
             }
 
             RowLayout {
@@ -103,9 +120,9 @@ Item {
 
                 Button {
                     Layout.fillWidth: true
-                    text: "Start"
-                    enabled: !running
-                    onClicked: start()
+                    text: waitLock ? "Continue" : "Start"
+                    enabled: !running || waitLock
+                    onClicked: waitLock ? sendCode("(cont)") : start()
                 }
 
                 Button {
@@ -315,6 +332,7 @@ Item {
         fit = null
         resMeas = null
         trace = []
+        reps = []
         configChanges = []
         fitInfo.text = ""
         configInfo.text = ""
@@ -326,7 +344,7 @@ Item {
         plot.requestPaint()
         sendCode("(start " + current.value + " " + currentD.value + " " + angles.value + " " +
                  (rampMs.value / 10).toFixed(1) + " " + alignCurrent.value + " " + repeats.value + " " +
-                 (measRes.checked ? 1 : 0) + " " + [0, 1, -1][triOrder.currentIndex] + ")")
+                 (measRes.checked ? 1 : 0) + " " + [0, 1, -1][triOrder.currentIndex] + " " + (locked.checked ? 1 : 0) + ")")
     }
 
     // The machine parameters in the configuration, for the model lines
@@ -367,12 +385,14 @@ Item {
      * The d axis current of the maximum torque at current i, where
      * (Lq - Ldd) * iq^2 + (Ld - Lqq) * id^2 + 2 * Ldq * id * iq + (lambda - psi_x) * id = 0, with a = Lq - Ldd,
      * b = Lqq - Ld and lambda the flux linkage - psi_x + 2 * Ldq * iq, and without saturation a = b = Lq - Ld.
-     * The firmware solves it for id at the measured iq, see mcpwm_foc.c, which settles on the same current. It
-     * is rearranged as there without the division by a + b, so that it goes to zero with a.
+     * The firmware solves it as here, at the total current with the inductances at the measured currents, see
+     * mcpwm_foc.c. It is rearranged as there without the division by a + b, so that it goes to zero with a, and
+     * limited to 0.9 of the current as there, which the model can exceed beyond the measured currents.
      */
     function mtpaFormula(lambda, a, b, i) {
         var rootSum = lambda + Math.sqrt(Math.max(lambda * lambda + 4 * (a + b) * a * i * i, 0))
-        return rootSum > 1e-9 ? -2 * a * i * i / rootSum : 0
+        var id = rootSum > 1e-9 ? -2 * a * i * i / rootSum : 0
+        return Math.max(-0.9 * i, Math.min(0.9 * i, id))
     }
 
     // The bits of the saturation compensation: what uses the saturation model in the firmware
@@ -452,7 +472,9 @@ Item {
      * towards negative id. Each holds the change of the d axis flux and the q axis flux against the current.
      * The negative polarity is mirrored to positive iq, which turns the sign of the q axis flux and keeps the
      * d axis flux, and on the q axis both polarities are averaged. Bins with fewer than minRuns runs are left
-     * out, but never more runs are asked for than the run had repeats.
+     * out, but never more runs are asked for than the run had repeats. The cross current turns each point from
+     * the angle of its ray, so its flux is moved back to that angle along the slope of the flux between the
+     * neighbouring rays at the same current.
      */
     function buildRays(minRuns) {
         var nMin = Math.min(minRuns || 1, points.reduce(function(s, p) { return Math.max(s, p.n) }, 1))
@@ -471,20 +493,36 @@ Item {
             if (!bins[p.bin]) {
                 bins[p.bin] = []
             }
-            bins[p.bin].push({r: Math.sqrt(p.id * p.id + p.iq * p.iq), psiD: p.psiD, psiQ: p.pol === 0 ? p.psiQ : -p.psiQ})
+            var sgn = p.pol === 0 ? 1 : -1
+            bins[p.bin].push({r: Math.sqrt(p.id * p.id + p.iq * p.iq), a: Math.atan2(-p.id, sgn * p.iq) * 180 / Math.PI,
+                              psiD: p.psiD, psiQ: sgn * p.psiQ})
         })
 
         var rays = []
         Object.keys(byAngle).forEach(function(key) {
             var e = byAngle[key]
-            var pts = [{r: 0, psiD: 0, psiQ: 0}]
+            var pts = [{r: 0, a: e.angle, psiD: 0, psiQ: 0}]
             Object.keys(e.bins).map(Number).sort(function(a, b) { return a - b }).forEach(function(b) {
                 var l = e.bins[b]
-                pts.push({r: avg(l, "r"), psiD: avg(l, "psiD"), psiQ: avg(l, "psiQ")})
+                pts.push({r: avg(l, "r"), a: avg(l, "a"), psiD: avg(l, "psiD"), psiQ: avg(l, "psiQ")})
             })
             rays.push({angle: e.angle, pts: pts})
         })
-        return rays.sort(function(a, b) { return a.angle - b.angle })
+        rays.sort(function(a, b) { return a.angle - b.angle })
+
+        var measured = rays.map(function(ray) { return {angle: ray.angle, pts: ray.pts} })
+        rays.forEach(function(ray, k) {
+            var lo = measured[Math.max(k - 1, 0)], hi = measured[Math.min(k + 1, rays.length - 1)]
+            if (lo === hi) {
+                return
+            }
+            ray.pts = ray.pts.map(function(p) {
+                var pl = rayAt(lo, p.r), ph = rayAt(hi, p.r)
+                var f = (p.a - ray.angle) / (hi.angle - lo.angle)
+                return pl && ph ? {r: p.r, psiD: p.psiD - f * (ph[0] - pl[0]), psiQ: p.psiQ - f * (ph[1] - pl[1])} : p
+            })
+        })
+        return rays
     }
 
     // [psi-d, psi-q] on a ray at current r, linear between the bins, or null beyond the measured current
@@ -599,13 +637,14 @@ Item {
         return best
     }
 
-    // The angles around the best one that give at least 1 - frac of its torque, up to the edge of the map
+    // The angles around the best one that give at least 1 - frac of its torque, up to the edge of the map and of
+    // the search in bestAngle, as with no points the current is 0 and every angle gives the same torque
     function angleBand(rays, m, i, best, frac) {
         var lo = best.angle, hi = best.angle
-        while (torqueAt(rays, m, i, lo - 0.25) >= best.torque * (1 - frac)) {
+        while (lo > -30 && torqueAt(rays, m, i, lo - 0.25) >= best.torque * (1 - frac)) {
             lo -= 0.25
         }
-        while (torqueAt(rays, m, i, hi + 0.25) >= best.torque * (1 - frac)) {
+        while (hi < 90 && torqueAt(rays, m, i, hi + 0.25) >= best.torque * (1 - frac)) {
             hi += 0.25
         }
         return [lo, hi]
@@ -848,8 +887,12 @@ Item {
             return null
         }
 
-        var pts = points.filter(function(p) { return Math.sqrt(p.id * p.id + p.iq * p.iq) > 0.1 * s })
-            .map(function(p) { return p.iq < 0 ? {id: p.id, iq: -p.iq, psiD: p.psiD, psiQ: -p.psiQ} : p })
+        // The cross current puts the points of the q axis on either side of id = 0, and they count as id <= 0
+        var pts = points.filter(function(p) { return dirs[p.dir] && Math.sqrt(p.id * p.id + p.iq * p.iq) > 0.1 * s })
+            .map(function(p) {
+                var sgn = p.iq < 0 ? -1 : 1
+                return {id: p.id, iq: sgn * p.iq, psiD: p.psiD, psiQ: sgn * p.psiQ, negD: p.id <= 0 || dirs[p.dir].angle === 0}
+            })
         var useD = ext.dMax > 0.05 * s
 
         var c = configParams()
@@ -878,7 +921,7 @@ Item {
         // The cross terms also set the drop of psi-d with iq, psi-d - Ld * id = -U * (1 / Ix + 2 * id / Ixx^2), so
         // they are fitted to that as well, at id <= 0 where Id is fitted. psi-q alone leaves them far from psi-d
         // where its change with id is small or noisy.
-        var dPts = useD ? pts.filter(function(p) { return p.id <= 0 && p.iq > 0.1 * s }) : []
+        var dPts = useD ? pts.filter(function(p) { return p.negD && p.iq > 0.1 * s }) : []
         var fitQ = function(ik, floor) {
             var ll = floor * f.lq0, lf0 = f.lq0 - ll
             var rows = qPts.map(function(p) {
@@ -1016,7 +1059,7 @@ Item {
         var errQ = 0, errD = 0, ref = 0
         pts.forEach(function(p) {
             var mp = modelAt(f, p.id, p.iq)
-            if (p.id <= 0) {
+            if (p.negD) {
                 errQ = Math.max(errQ, Math.abs(mp[1] - p.psiQ))
                 errD = Math.max(errD, Math.abs(mp[0] - p.psiD))
             }
@@ -1080,16 +1123,19 @@ Item {
      * The MTPA angle that the firmware would run at current i with the model: its MTPA formula, with the
      * inductances of the model at the measured currents, every control cycle. That settles where the formula
      * gives the current it was evaluated at, which is iterated to here, halfway each step, as at high current
-     * the formula can overshoot.
+     * the formula can overshoot. The current rises over the first steps, as the firmware limits it to the
+     * measured one: at full current from id = 0 the formula can have no solution on a strongly saturated motor,
+     * where the firmware reaches the maximum from lower current.
      */
     function modelMtpaAngle(f, m, i) {
         var id = 0
         for (var k = 0; k < 100; k++) {
-            var iq = Math.sqrt(Math.max(i * i - id * id, 0))
+            var ik = i * Math.min((k + 1) / 20, 1)
+            var iq = Math.sqrt(Math.max(ik * ik - id * id, 0))
             var lq = lqAt(f, id, iq), inc = incModelAt(f, id, iq)
             var lambda = m.lambda + crossD(f, lq * iq, iq, id) + 2 * inc.ldq * iq
-            var next = 0.5 * (id + mtpaFormula(lambda, lq - inc.ldd, inc.lqq - ldAt(f, id), i))
-            var done = Math.abs(next - id) < 1e-4 * i
+            var next = 0.5 * (id + mtpaFormula(lambda, lq - inc.ldd, inc.lqq - ldAt(f, id), ik))
+            var done = k >= 19 && Math.abs(next - id) < 1e-4 * i
             id = next
             if (done) {
                 break
@@ -1397,7 +1443,7 @@ Item {
             // The rotor turns with the torque during each run. That is corrected for, from how much the two
             // polarities differ on the q axis, but less well the more it turns.
             var motion = maxMotion()
-            s += ", the rotor turned up to " + motion.toFixed(1) + "° electrical"
+            s += info.locked ? ", the rotor locked" : ", the rotor turned up to " + motion.toFixed(1) + "° electrical"
             if (motion > motionLimit) {
                 s += ", which is too far for the correction, so apply leaves out the inductance, Kp and the saturation model" +
                         ", brake the rotor or use shorter ramps or less current"
@@ -1440,11 +1486,10 @@ Item {
         if (tab === 0) {
             var qPts = branch(jq, 1).reverse().concat(branch(jq, 0)).map(function(p) { return [p.iq, p.psiQ] })
             series.push({name: "id = 0 A", color: plotColors[0], line: true, dots: true, pts: qPts})
-            for (var k = 1; k < levels.length; k++) {
-                var idL = -levels[k] * ext.dMax
-                series.push({name: "id = " + idL.toFixed(0) + " A", color: plotColors[k], line: true,
-                                pts: mapLine(rays, 0, ext.iMax, function(p) { return p[1] }, function(x) { return [idL, x] })})
-            }
+            idLevels(ext).slice(1).forEach(function(lv) {
+                series.push({name: idName(lv.id), color: lv.color, line: true, dot: lv.dot,
+                                pts: mapLine(rays, 0, ext.iMax, function(p) { return p[1] }, function(x) { return [lv.id, x] })})
+            })
             series.push({name: "Lq·iq (config)", color: textColor, line: true, dash: true, pts: [[-ext.iMax, -m.lq * ext.iMax], [ext.iMax, m.lq * ext.iMax]]})
             return {series: series, xLabel: "iq (A)", yLabel: "ψq (Wb)", fromZero: false,
                 note: "Saturation shows as the distance from the dashed line, cross saturation as the distance between the lines"}
@@ -1453,7 +1498,7 @@ Item {
         if (tab === 1) {
             var dPts = branch(jd, 0).reverse().concat(branch(jd, 1)).map(function(p) { return [p.id, p.psiD] })
             series.push({name: "iq = 0 A", color: plotColors[0], line: true, dots: true, pts: dPts})
-            for (k = 1; k < levels.length; k++) {
+            for (var k = 1; k < levels.length; k++) {
                 var iqL = levels[k] * ext.iMax
                 series.push({name: "iq = " + iqL.toFixed(0) + " A", color: plotColors[k], line: true,
                                 pts: mapLine(rays, -ext.dMax, ext.dMax, function(p) { return p[0] }, function(x) { return [x, iqL] })})
@@ -1465,12 +1510,11 @@ Item {
 
         if (tab === 2) {
             // The lowest currents are left out, as the flux over the current is noisy there
-            for (k = 0; k < levels.length; k++) {
-                var idK = -levels[k] * ext.dMax
-                series.push({name: "Lq, id = " + idK.toFixed(0) + " A", color: plotColors[k], line: true,
+            idLevels(ext).forEach(function(lv) {
+                series.push({name: "Lq, " + idName(lv.id), color: lv.color, line: true, dot: lv.dot,
                                 pts: mapLine(rays, 0.1 * ext.iMax, ext.iMax, function(p, id, iq) { return p[1] / iq * 1e6 },
-                                             function(x) { return [idK, x] })})
-            }
+                                             function(x) { return [lv.id, x] })})
+            })
             var ldNames = ["Ld, negative id", "Ld, positive id"]
             for (var pol = 0; pol < 2; pol++) {
                 var b = branch(jd, pol).filter(function(p) { return Math.abs(p.id) > 0.1 * ext.dMax })
@@ -1587,17 +1631,14 @@ Item {
         if (tab === 7) {
             if (fit) {
                 // The model is drawn dashed in the colour of the map line, over the currents the map covers
-                for (k = 0; k < levels.length; k++) {
-                    var idM = -levels[k] * ext.dMax
+                var lvs = fit.useD ? idLevels(ext) : idLevels(ext).slice(0, 1)
+                lvs.forEach(function(lv) {
                     var mapPts = mapLine(rays, 0.1 * ext.iMax, ext.iMax, function(p, id, iq) { return p[1] / iq * 1e6 },
-                                         function(x) { return [idM, x] })
-                    series.push({name: "Lq, id = " + idM.toFixed(0) + " A", color: plotColors[k], line: true, pts: mapPts})
-                    series.push({color: plotColors[k], line: true, dash: true,
-                                    pts: mapPts.map(function(q) { return [q[0], lqAt(fit, idM, q[0]) * 1e6] })})
-                    if (!fit.useD) {
-                        break
-                    }
-                }
+                                         function(x) { return [lv.id, x] })
+                    series.push({name: "Lq, " + idName(lv.id), color: lv.color, line: true, dot: lv.dot, pts: mapPts})
+                    series.push({color: lv.color, line: true, dash: true,
+                                    pts: mapPts.map(function(q) { return [q[0], lqAt(fit, lv.id, q[0]) * 1e6] })})
+                })
                 var names = ["Ld, negative id", "Ld, positive id"]
                 for (var pl = 0; pl < 2; pl++) {
                     var bd = branch(jd, pl).filter(function(p) { return Math.abs(p.id) > 0.1 * ext.dMax })
@@ -1768,7 +1809,7 @@ Item {
         series.forEach(function(s) {
             ctx.strokeStyle = s.color
             ctx.fillStyle = s.color
-            ctx.setLineDash(s.dash ? [6, 4] : [])
+            ctx.setLineDash(s.dot ? [2, 3] : (s.dash ? [6, 4] : []))
             var pts = s.pts.filter(function(p) { return isFinite(p[0]) && isFinite(p[1]) })
             if ((s.line || s.fill) && pts.length > 1) {
                 ctx.beginPath()
@@ -1809,7 +1850,7 @@ Item {
                 ctx.fillStyle = s.color
                 ctx.beginPath()
                 if (s.line) {
-                    ctx.setLineDash(s.dash ? [6, 4] : [])
+                    ctx.setLineDash(s.dot ? [2, 3] : (s.dash ? [6, 4] : []))
                     ctx.moveTo(w - r - 190, ly - 4)
                     ctx.lineTo(w - r - 158, ly - 4)
                     ctx.stroke()
@@ -1844,7 +1885,7 @@ Item {
         })
 
         if (info) {
-            res += "\ndt," + info.dt + "\nsettle," + info.settle + "\nk_motion," + info.kMotion + "\norder," + ["negative first", "alternating", "positive first"][info.order + 1] + "\n"
+            res += "\ndt," + info.dt + "\nsettle," + info.settle + "\nk_motion," + info.kMotion + "\norder," + ["negative first", "alternating", "positive first"][info.order + 1] + "\nlocked," + (info.locked ? 1 : 0) + "\n"
         }
 
         // The parameters of the motor configuration, empty where not measured
@@ -1884,6 +1925,21 @@ Item {
             })
         }
 
+        // The difference of psi_d on the q axis between the polarities in each repeat, in columns by the current
+        // of the bins, empty where a polarity has no data
+        if (reps.length > 0) {
+            var j0 = dirAt(0)
+            var cols = []
+            for (var bin = 0; bin < 16; bin++) {
+                var l = points.filter(function(p) { return p.dir === j0 && p.bin === bin })
+                cols.push(l.length ? "i_" + Math.round(l.reduce(function(s, p) { return s + Math.abs(p.iq) }, 0) / l.length) : "bin_" + bin)
+            }
+            res += "\nrepeat,position,order,side," + cols.join(",") + "\n"
+            reps.forEach(function(r, n) {
+                res += [n, r.pos, r.order, r.side].concat(r.psiD.map(num)).join(",") + "\n"
+            })
+        }
+
         // The map on a grid, with psi_d the change from the magnet flux, empty outside of the measured range
         var rays = buildRays()
         var ext = extent()
@@ -1900,7 +1956,8 @@ Item {
 
     property var errors: ({"-1": "Stopped", "-2": "Stopped by a fault", "-3": "Timed out waiting for the control loop",
                            "-4": "The firmware is too old", "-5": "The resistance takes all of the voltage at this current",
-                           "-6": "The resistance measurement failed, by a fault or as the voltage did not grow with the current"})
+                           "-6": "The resistance measurement failed, by a fault or as the voltage did not grow with the current",
+                           "-7": "Timed out waiting for the rotor to be locked"})
 
     // The result item being fetched, see send-item in the script
     property int fetchItem: -1
@@ -1925,6 +1982,7 @@ Item {
         fetchTimer.stop()
         fetchItem = -1
         running = false
+        waitLock = false
         if (!failed) {
             setStatus("Done, " + points.length + " points")
         }
@@ -1976,7 +2034,7 @@ Item {
             var v = str.split(" ").slice(1).map(parseFloat)
 
             // Result items start with their index, and one that was asked for again can come twice
-            var item = ["pt ", "dir ", "info ", "tr ", "end "].some(function(t) { return str.startsWith(t) })
+            var item = ["pt ", "dir ", "info ", "tr ", "rep ", "end "].some(function(t) { return str.startsWith(t) })
             if (item) {
                 if (v[0] !== fetchItem) {
                     return
@@ -1999,9 +2057,15 @@ Item {
                 setStatus("Resistance " + (v[0] * 1e3).toPrecision(4) + " mΩ")
             } else if (str.startsWith("tr ")) {
                 trace = trace.concat([{t: v[0], ref: v[1], iPar: v[2], iPerp: v[3], psiPar: v[4], disp: v[5]}])
+            } else if (str.startsWith("rep ")) {
+                reps = reps.concat([{pos: v[0], order: v[1], side: v[2], psiD: v.slice(3)}])
             } else if (str.startsWith("info ")) {
-                info = {dt: v[0], settle: v[1], nDirs: v[2], kMotion: v[3], order: v[5]}
+                info = {dt: v[0], settle: v[1], nDirs: v[2], kMotion: v[3], order: v[5], locked: v[7] > 0}
+            } else if (str === "lock") {
+                waitLock = true
+                setStatus("The rotor is aligned and held by the align current. Lock it and press Continue within 60 seconds")
             } else if (str.startsWith("run ")) {
+                waitLock = false
                 setStatus("Run " + Math.min(v[0] + 1, v[1]) + " of " + v[1])
             } else if (str.startsWith("err ")) {
                 setStatus(errors[v[0].toString()] || ("Error " + v[0]))

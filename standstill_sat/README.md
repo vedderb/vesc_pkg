@@ -2,15 +2,17 @@
 
 Measures the flux linkage map of the motor at standstill, the d and q axis flux at any combination of id and iq up to the full motor current, with saturation and cross saturation. From the map it shows how the motor saturates, where its maximum torque per amp (MTPA) angle is, and how far the inductance that the firmware observer uses is from the one that puts the observer angle on the rotor. Requires firmware 8.00 or later.
 
-The motor does not have to spin and needs no load motor, dyno or torque sensor. It must be free to turn a little, as the rotor is aligned with current before each run. The torque turns the rotor during each run, which is measured and corrected for, see below.
+The motor does not have to spin and needs no load motor, dyno or torque sensor. It must be free to turn a little, as the rotor is aligned with current before each run. The torque turns the rotor during each run, which is measured and corrected for, see below. With Locked Rotor it is aligned once and then locked instead.
 
 * **Alignment:** current at a fixed angle turns the d axis of the rotor there and holds it for 1 s. The current is ramped down only right before the triangles, so that cogging has no time to turn the rotor away. The rotor follows the current like a mass on a spring with hardly any damping, as the current controller cancels the voltage that its motion induces, so the current and its angle start and stop smoothly: a step sets the rotor swinging. Whatever swing is left turns the axes of the run by its angle, which mixes psi_q into psi_d, so it is measured over the last 0.3 s of each hold from the voltage across the current.
 * **Rotor positions:** each repeat aligns at another angle, which averages the slotting, cogging and differences between the phases. They make the map depend on the position of the rotor, most of all as its 1st, 2nd, 6th and 12th harmonic. Positions evenly over a turn cancel all four, except with 1, 2, 3, 4, 6 or 12 repeats, which divide 6 or 12. With those the positions are chosen for the 6th and 12th harmonic first: 12 repeats cancel all four, 4 and 6 all but under a tenth of the 1st, 3 the 6th and 12th with about a quarter of the 1st and 2nd left, and 2 leave half of the 6th and 12th. 5 repeats and 7 or more cancel all four.
 * **Friction:** friction holds the rotor behind the current by an angle that is the same each time the rotor comes from the same side. So the current comes to each angle turning the last 30 degrees toward one side, and the repeats alternate the side. The lag then cancels with an even number of repeats, and is one part in the number of repeats of what it is in each run with an odd number. Each run at an angle aligns again from the same side, which turns the rotor back and forth by 30 degrees.
 * **Current triangles:** the current controller ramps the current at a fixed angle in four triangles: positive, negative, negative and positive, or negative, positive, positive and negative, see Triangle Order. Each ramp from zero to the peak takes the set ramp time. The integral of the current and its first moment are zero, so the torque leaves the rotor near where it started. The current steps every control cycle from the PWM callback.
+* **Bins:** each sample goes into one of 16 bins of the current, by polarity and by rising or falling current. A fast ramp steps over bins in one control cycle, so those bins get the sample interpolated to their middle current between the two samples instead. That lies on the straight line between them, below a flux that bends with saturation: in a simulation with the model of a motor that saturated above 250 A and steps of 21 A, by up to 0.25 % in those bins. Without it they had fewer runs, and on that motor the inductance at zero current came out 20 % high from them.
 * **Angles:** the runs are at angles evenly from the q axis to the negative d axis. The positive triangles measure the quadrant of negative id and positive iq, and the negative ones the quadrant of positive id and negative iq, which mirrors to positive iq. That covers the half plane of positive iq, which by symmetry is the whole map.
 * **Flux from the voltage:** the flux linkage is the integral of v - R * i along the current and across it, every control cycle, with the dead time compensated voltage that the control loop sets. The voltage that the firmware reports for the observer is filtered at low speed, which would make the flux lag the current by milliseconds at standstill. The integral gives the flux against the current along the whole ramp without differentiating. The flux across the current is the cross saturation, such as the drop of the d axis flux with iq. The flux over the current is the apparent inductance, which is what the MTPA equations and the observer use.
 * **Error cancellation:** the flux is corrected by a line from zero at the start to the value at the end, where the current is back at zero, which removes constant offsets. The errors that are odd in the current, from the resistance and the dead time, cancel between the two triangles of each polarity. A timing error between the voltage and the current shifts rising and falling current in opposite directions, so the result is their mean.
+* **Cross current:** the current controller does not keep the current exactly at the angle. During the ramps the current across it reached about 10 % of the current, in opposite directions on rising and falling current, which leaves several A in the mean. That current is real and moves the flux like any other, so each point has the measured current vector. The map moves the flux of each point back to the angle of its ray, along the slope of the flux between the neighbouring angles at the same current. In the fit the points of the q axis count as id <= 0 also where the cross current puts them at a little positive id.
 * **Motion correction:** when the rotor turns, the magnet flux adds psi_m * sin(angle) to the q axis flux and psi_m * (cos(angle) - 1) to the d axis flux. The rotor turns furthest during the middle two triangles, so the polarities differ. The library integrates the torque twice, from the measured current and flux, which gives the shape of the turn but not its scale, as the inertia is not known. On the q axis the true flux is odd in the current, so the scale is fitted to what the polarities differ by there, over the bins of each run as the motion turns around with the order of the triangles, and the correction applied to all angles.
 
 The angle is from the q axis towards negative id, so 0 is pure q axis current.
@@ -27,18 +29,20 @@ The current controller lags the ramp, with the time constant L / kp. The next ru
 
 With Measure Resistance on, the resistance is measured first and used in the integral in place of the one in the configuration. The flux is the integral of v - R * i, so the error of R adds to it, most of all at low current: in the simulation a resistance 10 % off moved the inductance at zero current by 6 to 10 %, and 2 % off by 1 to 2 %. The measurement is the one of the motor detection, the voltage at a DC current, at two currents: the larger of the align current and half of the current, within the motor current limit, and half of that. The slope between them is the resistance. The dead time adds a voltage that does not grow with the current, which the voltage over the current at one current, as the detection measures it, includes. When the measurement fails, by a fault or as the voltage does not grow with the current, nothing is run.
 
-Triangle Order sets the triangles positive first, negative first, or alternating between the two with each repeat, which is the default. On the q axis both polarities should give the same d axis flux. On a motor whose rotor turned 18 to 33 degrees electrical during the runs they differed by up to 2.4 mWb, and the difference turned around with the order: the polarity in the middle of the run had the higher d axis flux, as the motion correction is only approximate at that much motion. That set the MTPA angle of the map, which was 1 degree with the positive triangles first and 15 degrees with the negative ones first at 440 A, and 14 degrees from the mean of both. Alternating changes the order together with the side the rotor is aligned from, so that an even number of repeats cancels both the friction and the errors that follow the order. A braked rotor avoids the motion.
+Triangle Order sets the triangles positive first, negative first, or alternating between the two with each repeat, which is the default. On the q axis both polarities should give the same d axis flux. On a motor whose rotor turned 18 to 33 degrees electrical during the runs they differed by up to 2.4 mWb, and the difference turned around with the order: the polarity in the middle of the run had the higher d axis flux, as the motion correction is only approximate at that much motion. That set the MTPA angle of the map, which was 1 degree with the positive triangles first and 15 degrees with the negative ones first at 440 A, and 14 degrees from the mean of both. Alternating changes the order together with the side the rotor is aligned from, so that an even number of repeats cancels both the friction and the errors that follow the order. With an odd number one part in their number is left. A braked rotor avoids the motion. The CSV has the polarity difference of the q axis in each repeat, to see whether it follows the order, the side or the rotor position. With a fixed order the side still alternates.
+
+Locked Rotor aligns the rotor once at the first position while it is still free, and then holds it there with the align current for up to 60 seconds, while it is locked. Start becomes Continue, which runs every repeat at that position, as the alignments before the runs cannot turn a locked rotor, and every run takes the d axis to be where the first alignment left it. They still hold the align current before each run, at that position and without the approach from a side, as there is no friction to cancel. The rotor does not turn during the runs, so there is no motion correction and the ramps can be longer, which fills the bins and stays off the voltage limit. The repeats then average only the noise and not the rotor position, so whatever error that position has stays in the map. Lock the rotor without turning it, as the angle it turns by while being locked turns the axes of every run, which mixes psi_q into psi_d. The swing at the end of each alignment then shows how firmly it is locked.
 
 ## UI
 
-* **Start:** aligns the rotor and runs the triangles at each angle, repeated and averaged.
+* **Start:** aligns the rotor and runs the triangles at each angle, repeated and averaged. With Locked Rotor it becomes Continue once the rotor is aligned, to press when it is locked.
 * **Apply:** writes the measured motor configuration parameters and the saturation model, see below, to the motor configuration and the controller, after a dialog that lists them with the values now.
 * **Reload:** reads the motor configuration from the controller again, and with it updates the table, the fit and the plots, as when VESC Tool reads it.
-* **Copy CSV:** copies all points, also without the motion correction as raw_psi_d and raw_psi_q, the information of each angle, k_motion, the fitted scale of the motion correction, which rotor motion toward the current makes positive, the triangle order, the motor configuration parameters, the fitted model, the fit with a floor of Lq when the firmware does not have it, the map on a grid, and the first run on the q axis sample by sample, with the current reference, the measured current along and across it, the flux along it without any correction, the modelled displacement and the q axis flux that the motion correction takes for it, to the clipboard.
+* **Copy CSV:** copies all points, also without the motion correction as raw_psi_d and raw_psi_q, the information of each angle, k_motion, the fitted scale of the motion correction, which rotor motion toward the current makes positive, the triangle order, whether the rotor was locked, the motor configuration parameters, the fitted model, the fit with a floor of Lq when the firmware does not have it, the map on a grid, the difference of psi_d on the q axis between the polarities in each repeat, with its rotor position in electrical degrees, order and side, in columns by the current of the bins, and the first run on the q axis sample by sample, with the current reference, the measured current along and across it, the flux along it without any correction, the modelled displacement and the q axis flux that the motion correction takes for it, to the clipboard.
 
 The plots, which fill the rest of the window or most of it and can be scrolled to. Drag the grip below a plot to resize it, and double-click it to fit the plot to the window again:
 
-* **Flux Q:** the q axis flux against iq at a few levels of negative id, next to the line from Lq in the configuration. The measured points at id = 0 show both polarities. Saturation shows as the distance from the dashed line, cross saturation as the distance between the lines.
+* **Flux Q:** the q axis flux against iq at a few levels of negative id, and dotted at the same levels of positive id, as Lq can fall with id of either sign, next to the line from Lq in the configuration. The measured points at id = 0 show both polarities. Saturation shows as the distance from the dashed line, cross saturation as the distance between the lines.
 * **Flux D:** the change of the d axis flux from the magnet flux against id at a few levels of iq, next to the line from Ld in the configuration.
 * **Inductance:** the apparent q axis inductance, psi_q / iq, against iq at the levels of id, and the apparent d axis inductance on the d axis for both polarities, next to Lq and Ld in the configuration.
 * **MTPA Angle:** the angle of the highest torque at each current from the map, next to the firmware MTPA, which follows the saturation model when it is configured. The torque is 1.5 * pole pairs * (psi_d * iq - psi_q * id) with psi_d from the flux linkage in the configuration plus the measured change. The search reaches positive id too, where a saturated Lq has fallen below Ld. Angles at the edge of the measured range are marked, as the maximum may be beyond it, and are left out of the torque losses. The maximum is flat at high current, so that the curve and the losses use only bins with at least 3 runs: a single noisy bin at the top of the map moved it by 15 degrees on one motor. The shaded band holds the angles within 0.3 % of the best torque: where it is wide, a small flux error in one bin moves the best angle by degrees, and any angle in it is about as good. The note gives the largest loss of the firmware angle over the currents.
@@ -85,7 +89,7 @@ Lq0 and Ld0 are the inductances at zero current, which the firmware takes from t
 
 With the model the firmware observer uses Lq at the measured currents as its inductance, which puts its angle on the rotor d axis, and the flux linkage that it sees then, psi_d - Lq * id.
 
-MTPA needs no table. The maximum torque along the current circle is where (Lq - Ldd) * iq^2 + (Ld - Lqq) * id^2 + 2 * Ldq * id * iq + (lambda - psi_x) * id = 0, with the apparent inductances Lq and Ld, the incremental ones Ldd, Lqq and Ldq, and the drop psi_x of psi_d with iq. Without saturation that is the usual MTPA formula. The firmware solves it for id at the measured iq every control cycle, as id = -2 * a * iq^2 / (lambda' + sqrt(lambda'^2 + 4 * a * b * iq^2)) with a = Lq - Ldd, b = Lqq - Ld and lambda' = lambda - psi_x + 2 * Ldq * iq, from the model at the measured id and iq and the configured flux linkage. That is a fixed point iteration that settles on the maximum torque of the model within a few cycles. Lq - Ld of the model alone would not do, as the incremental inductances fall faster with saturation than the apparent ones: on a motor that saturates strongly that lost 3.6 % of the torque. With the model MTPA also runs when Lq and Ld are equal at zero current. When Lq has saturated below Ld it gives positive id, which is then correct. The package shows the angle where it settles, and the torque it loses on the map.
+MTPA needs no table. The maximum torque along the current circle is where (Lq - Ldd) * iq^2 + (Ld - Lqq) * id^2 + 2 * Ldq * id * iq + (lambda - psi_x) * id = 0, with the apparent inductances Lq and Ld, the incremental ones Ldd, Lqq and Ldq, and the drop psi_x of psi_d with iq. Without saturation that is the usual MTPA formula. The firmware solves it for id at the total current i every control cycle, with iq^2 = i^2 - id^2, as id = -2 * a * i^2 / (lambda' + sqrt(lambda'^2 + 4 * a * (a + b) * i^2)) with a = Lq - Ldd, b = Lqq - Ld and lambda' = lambda - psi_x + 2 * Ldq * iq, from the model at the measured id and iq and the configured flux linkage. Through the measured currents that settles on the maximum torque of the model within a few cycles. It limits id to 0.9 of the current, 64 degrees, as beyond the measured currents the model can ask for nearly all of the current on the d axis. Lq - Ld of the model alone would not do, as the incremental inductances fall faster with saturation than the apparent ones: on a motor that saturates strongly that lost 3.6 % of the torque. With the model MTPA also runs when Lq and Ld are equal at zero current. When Lq has saturated below Ld it gives positive id, which is then correct. The package shows the angle where it settles, and the torque it loses on the map.
 
 The fit is by least squares. Lq0 and Ld0 are held at those that the firmware will use: the ones at zero current from the motor configuration table, which apply writes, or the configured ones when they were not measured. Then for a given knee current Lq0 / Lq - 1 is linear in 1 / Iq, 1 / Ix and 1 / Ixx^2, and with the cross terms Ld0 / Ld - 1 in 1 / Id. As the cross terms also set the drop of psi_d with iq, they are fitted to that at id <= 0 as well, which needs Ld, so the fit runs twice, the second time with Id from the first. Fitted to psi_q alone they were far from psi_d on a motor where the change of psi_q with id is small. A firmware without Ixx gets a fit without it. Id is fitted to negative id only, where MTPA, field weakening and the observer run, and is positive or off. A motor where only positive id saturates then gets it off, as one Id term cannot follow both sides and a fit over both was wrong on the side that matters. The knee current is searched for, up to 1.5 times the largest current, with that fit for each. Weights turn the residuals into residuals of the flux, and the lowest currents are left out. With noise on the map the knee current and Iq trade against each other, so the knee current can vary between runs while the curve of Lq stays close. A firmware with the saturation model but without the knee current gets a fit without it. Ix is also fitted to the drop of psi_d alone, with Ixx of the fit, and the two values should agree; when they differ a lot the model or the measurement does not hold.
 
@@ -119,10 +123,10 @@ The native library in sat_lib provides these extensions, which main.lisp uses.
 #### ext-sat-start
 
 ```clj
-(ext-sat-start current current-d optAngles optRampMs optAlignCurrent optRepeats optSettleMs optRes optOrder)
+(ext-sat-start current current-d optAngles optRampMs optAlignCurrent optRepeats optSettleMs optRes optOrder optLocked)
 ```
 
-Starts a measurement in the background and returns t, or nil if one is running already or the firmware is too old. current is the largest current and current-d the largest d axis current in A. optAngles is the number of angles from the q axis to the negative d axis, 1 to 10 (default 7), optRampMs the time of each ramp in milliseconds (default 1), optAlignCurrent the current that aligns the rotor (default a quarter of the larger current), optRepeats the number of runs at each angle, each at another rotor position and from alternating sides (default 5), optSettleMs the time for the current to settle at zero before and after the triangles (default 2), optRes the resistance in ohm for the integral, or 0 for the one in the configuration (default 0), and optOrder 1 for the triangles positive first, -1 negative first and 0 alternating between the repeats (default 0).
+Starts a measurement in the background and returns t, or nil if one is running already or the firmware is too old. current is the largest current and current-d the largest d axis current in A. optAngles is the number of angles from the q axis to the negative d axis, 1 to 10 (default 7), optRampMs the time of each ramp in milliseconds (default 1), optAlignCurrent the current that aligns the rotor (default a quarter of the larger current), optRepeats the number of runs at each angle, each at another rotor position and from alternating sides (default 5), optSettleMs the time for the current to settle at zero before and after the triangles (default 2), optRes the resistance in ohm for the integral, or 0 for the one in the configuration (default 0), optOrder 1 for the triangles positive first, -1 negative first and 0 alternating between the repeats (default 0), and optLocked 1 to align the rotor once and wait in state 4 for ext-sat-continue, with the rotor locked, before all repeats at that position without the motion correction (default 0).
 
 #### ext-sat-stop
 
@@ -131,6 +135,14 @@ Starts a measurement in the background and returns t, or nil if one is running a
 ```
 
 Stops a running measurement and releases the motor.
+
+#### ext-sat-continue
+
+```clj
+(ext-sat-continue)
+```
+
+Continues a measurement that waits for the rotor to be locked, see optLocked.
 
 #### ext-sat-state
 
@@ -146,11 +158,13 @@ Returns (state . runs), where runs is the number of runs done so far. The states
 | 1 | Starting |
 | 2 | Running |
 | 3 | Done |
+| 4 | Holding the aligned rotor until ext-sat-continue |
 | -1 | Stopped |
 | -2 | Fault |
 | -3 | Timed out waiting for the control loop |
 | -4 | Firmware too old |
 | -5 | The resistance takes all of the voltage at the current |
+| -7 | Timed out waiting for the rotor to be locked |
 
 #### ext-sat-result
 
@@ -164,7 +178,7 @@ Returns the point of one of 16 bins of the current at one angle, with polarity 0
 (id iq psi-d psi-q n)
 ```
 
-Where id and iq are the mean currents in A and psi-d and psi-q the flux linkages in Wb, in the frame of the rotor and corrected for the motion. psi-d is the change of the d axis flux from the magnet flux. n is the number of runs that measured the bin. Returns nil for bins that no run measured with both rising and falling current.
+Where id and iq are the mean measured currents in A, with the current across the angle that the current controller leaves, and psi-d and psi-q the flux linkages in Wb, in the frame of the rotor and corrected for the motion. psi-d is the change of the d axis flux from the magnet flux. n is the number of runs that measured the bin. Returns nil for bins that no run measured with both rising and falling current.
 
 #### ext-sat-dir
 
@@ -189,7 +203,21 @@ Where angle is in degrees from the q axis towards negative id, target the peak c
 Returns the list
 
 ```clj
-(dt settle angles k-motion trace-length order)
+(dt settle angles k-motion trace-length order repeats-logged locked)
 ```
 
-Where dt is the control loop period and settle the time the current is left to settle, both in seconds, angles the number of angles, k-motion the fitted scale of the motion correction, above zero for rotor motion toward the current, trace-length the number of samples of the trace of the first run on the q axis and order the triangle order as for ext-sat-start.
+Where dt is the control loop period and settle the time the current is left to settle, both in seconds, angles the number of angles, k-motion the fitted scale of the motion correction, above zero for rotor motion toward the current, trace-length the number of samples of the trace of the first run on the q axis, order the triangle order as for ext-sat-start repeats-logged the number of repeats that ext-sat-rep has, up to 12, and locked 1 when the rotor was locked, which leaves k-motion at 0.
+
+#### ext-sat-rep
+
+```clj
+(ext-sat-rep repeat)
+```
+
+Returns the list
+
+```clj
+(position order side psi-d...)
+```
+
+Where position is the rotor position of the repeat in electrical degrees, order 1 for the positive triangles first and -1 for the negative ones, side the side the rotor was aligned from, 1 or -1, or 0 when locked, and psi-d for each of the 16 bins the d axis flux on the q axis of the positive polarity less that of the negative one, in Wb with the motion correction, or nan where a polarity has no data. By symmetry it is zero. Returns nil past the repeats that ran.

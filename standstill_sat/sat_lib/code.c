@@ -39,24 +39,30 @@ HEADER
 #define DEG_TO_RAD			(M_PI / 180.0)
 #define TRACE_LEN			200		// Samples of the trace of the first run on the q axis, decimated to fit
 #define TRACE_CH			5
+#define MAX_REPS_LOG		12		// Repeats whose polarity difference on the q axis is kept, see rep_t
+#define LOCK_TIME			60.0	// Longest that the align current holds the rotor while it is being locked
 
 enum {
 	STATE_IDLE = 0,
 	STATE_START,
 	STATE_RUNNING,
 	STATE_DONE,
+	STATE_LOCK,
 	STATE_STOPPED = -1,
 	STATE_FAULT = -2,
 	STATE_TIMEOUT = -3,
 	STATE_NO_FIRMWARE = -4,
 	STATE_NO_VOLTAGE = -5,
+	// -6 is the failed resistance measurement of the script
+	STATE_LOCK_TIMEOUT = -7,
 };
 
-// Sums over the samples of one bin, in the frame of the current: par along it and perp across it. k is
-// the sample index from the start of the integration, for the drift correction afterwards, and disp the
-// displacement of the rotor up to a scale, and its square, for the motion correction.
+// Sums over the samples of one bin, in the frame of the current: par along it and perp across it. i_perp is
+// the current across it, which the current controller does not hold at zero. k is the sample index from the
+// start of the integration, for the drift correction afterwards, and disp the displacement of the rotor up to
+// a scale, and its square, for the motion correction.
 typedef struct {
-	float i, par, perp, k, disp, disp2;
+	float i, i_perp, par, perp, k, disp, disp2;
 	int n;
 } bin_t;
 
@@ -79,6 +85,7 @@ typedef struct {
 // towards negative d.
 typedef struct {
 	float i[2][NUM_BINS];
+	float i_perp[2][NUM_BINS];
 	float par[2][NUM_BINS];
 	float perp[2][NUM_BINS];
 	float disp[2][NUM_BINS];
@@ -86,6 +93,16 @@ typedef struct {
 	uint8_t n[2][NUM_BINS];
 	float angle, target, amp, peak, ramp, drift_par, drift_perp, duty_max, disp_max, swing;
 } dir_t;
+
+/*
+ * The difference of the d axis flux on the q axis between the positive and the negative polarity in one repeat
+ * for each bin, and of the square of the displacement for its motion correction. By symmetry the flux is the
+ * same, so the difference is an error, and over the repeats it shows whether it follows the triangle order, the
+ * side of the alignment or the rotor position.
+ */
+typedef struct {
+	float psi_d[NUM_BINS], disp2[NUM_BINS];
+} rep_t;
 
 // Sums of the measurement of the swing of the rotor at the end of the alignment, see hold_swing
 typedef struct {
@@ -99,6 +116,8 @@ typedef struct {
 	// The order of the triangles: 1 positive first, -1 negative first and 0 alternating between the repeats,
 	// so that the errors that follow the order rather than the current cancel
 	float order;
+	// The rotor is locked after the first alignment, see wait_lock
+	bool locked;
 	int n_dirs, repeats, motor, n_settle;
 	float res, ind, psim, dt, align_phase, k_motion;
 	// The least squares sums of the motion fit, see add_run
@@ -117,6 +136,10 @@ typedef struct {
 	float (*trace)[TRACE_CH];
 	volatile bool trace_on;
 	int trace_step, trace_n;
+
+	// The first MAX_REPS_LOG repeats, without memory for them none
+	rep_t *reps;
+	int reps_n;
 
 	volatile int state;
 	volatile int runs;
@@ -192,6 +215,17 @@ static void swing_sample(data *d, float iq) {
 	}
 }
 
+static void bin_add(bin_t *bin, float i, float i_perp, float par, float perp, float k, float disp) {
+	bin->i += i;
+	bin->i_perp += i_perp;
+	bin->par += par;
+	bin->perp += perp;
+	bin->k += k;
+	bin->disp += disp;
+	bin->disp2 += disp * disp;
+	bin->n++;
+}
+
 static void pwm_cb(void) {
 	data *d = (data*)ARG;
 	run_t *r = &d->run;
@@ -221,8 +255,10 @@ static void pwm_cb(void) {
 	} else if (j > 0) {
 		// The voltage set in the last cycle was applied until this sample, as the observer also assumes.
 		// In volt-samples, scaled to Wb afterwards with the measured cycle time.
-		r->par += r->vd_last - r->res * 0.5 * (id + r->id_last);
-		r->perp += r->vq_last - r->res * 0.5 * (iq + r->iq_last);
+		const float d_par = r->vd_last - r->res * 0.5 * (id + r->id_last);
+		const float d_perp = r->vq_last - r->res * 0.5 * (iq + r->iq_last);
+		r->par += d_par;
+		r->perp += d_perp;
 
 		// The rotor moves by the torque of the last sample, in the frame of the rotor
 		const float lam_d = (r->par * r->cos_phi - r->perp * r->sin_phi) * r->dt;
@@ -233,17 +269,27 @@ static void pwm_cb(void) {
 		r->disp += r->vel;
 		r->disp_max = fmaxf(r->disp_max, fabsf(r->disp));
 
+		const float i_abs_last = fabsf(r->id_last);
 		const int b = (int)(i_abs * r->bin_scale);
+		const int c = (id < 0.0 ? 2 : 0) + (i_abs < i_abs_last ? 1 : 0);
 		if (b < NUM_BINS) {
-			const int c = (id < 0.0 ? 2 : 0) + (i_abs < fabsf(r->id_last) ? 1 : 0);
-			bin_t *bin = &r->bins[c][b];
-			bin->i += id;
-			bin->par += r->par;
-			bin->perp += r->perp;
-			bin->k += j;
-			bin->disp += r->disp;
-			bin->disp2 += r->disp * r->disp;
-			bin->n++;
+			bin_add(&r->bins[c][b], id, iq, r->par, r->perp, j, r->disp);
+		}
+
+		// A fast ramp steps over bins in one cycle, which would leave them without this run, and the fit of
+		// the inductance at zero current followed the noise of the bins with few runs. They get the sample
+		// interpolated to their middle current between the last sample and this one, of the same polarity.
+		const int b_last = (int)(i_abs_last * r->bin_scale);
+		const int lo = (b < b_last ? b : b_last) + 1;
+		const int hi = (b > b_last ? b : b_last) - 1;
+		if ((id < 0.0) == (r->id_last < 0.0) && lo <= hi) {
+			const float step_inv = 1.0 / (i_abs - i_abs_last);
+			for (int m = lo;m <= hi && m < NUM_BINS;m++) {
+				// The part of the step that is still to come after the middle of the bin
+				const float g = (i_abs - ((float)m + 0.5) / r->bin_scale) * step_inv;
+				bin_add(&r->bins[c][m], id - g * (id - r->id_last), iq - g * (iq - r->iq_last), r->par - g * d_par,
+						r->perp - g * d_perp, (float)j - g, r->disp - g * r->vel);
+			}
 		}
 
 		if (d->trace_on && (j - 1) % d->trace_step == 0 && d->trace_n < TRACE_LEN) {
@@ -411,7 +457,8 @@ static bool turn(data *d, float *at, float phase) {
  * of the approach unless the turn to the phase ends toward the side already. When the rotor is near the
  * start of the approach the current comes up there. The current is ramped, as a step makes the rotor
  * swing. The run ramps the current down only right before its triangles, so that cogging has no time to
- * turn the rotor away. swing is the swing of the rotor that is left at the end, see hold_swing.
+ * turn the rotor away. swing is the swing of the rotor that is left at the end, see hold_swing. A locked
+ * rotor has no friction to approach from a side, and with side 0 the current comes straight to the phase.
  */
 static bool align(data *d, float phase, float side, float *swing) {
 	const float start = phase - side * ALIGN_APPROACH;
@@ -427,6 +474,31 @@ static bool align(data *d, float phase, float side, float *swing) {
 			turn(d, &at, phase) &&
 			hold(d, ALIGN_HOLD_TIME - SWING_TIME, d->i_align, d->i_align, phase, phase) &&
 			hold_swing(d, phase, swing);
+}
+
+/*
+ * Aligns the rotor at phase 0 while it is still free, and holds it there with the align current until the UI
+ * continues, so that the rotor can be locked where every run assumes its d axis. The alignments of the runs
+ * can not turn it after that.
+ */
+static bool wait_lock(data *d) {
+	float swing;
+	if (!align(d, 0.0, 1.0, &swing)) {
+		return false;
+	}
+
+	d->state = STATE_LOCK;
+	const uint32_t start = VESC_IF->timer_time_now();
+	while (d->state == STATE_LOCK) {
+		if (VESC_IF->timer_seconds_elapsed_since(start) > LOCK_TIME) {
+			d->state = STATE_LOCK_TIMEOUT;
+			return false;
+		}
+		if (!hold(d, 0.1, d->i_align, d->i_align, 0.0, 0.0)) {
+			return false;
+		}
+	}
+	return true;
 }
 
 static bool run_profile(data *d, float phase_align, float phase, float amp, int n_ramp, float i_range, float i_start,
@@ -536,7 +608,7 @@ static int ramp_samples(data *d, float amp) {
  * the resistance and the dead time, cancel between the two triangles of each polarity instead, and the
  * timing of the voltage between rising and falling current, so those means get equal weight.
  */
-static void add_run(data *d, dir_t *a) {
+static void add_run(data *d, dir_t *a, int rep) {
 	run_t *r = &d->run;
 	const int n_int = r->n_total - 1 - r->k0;
 	const float dt = r->time / (float)n_int;
@@ -546,8 +618,10 @@ static void add_run(data *d, dir_t *a) {
 	const float drift_disp = r->disp / (float)n_int;
 	const float drift_disp2 = r->disp * r->disp / (float)n_int;
 
+	rep_t *entry = a->angle == 0.0 && d->reps && rep < MAX_REPS_LOG ? &d->reps[rep] : 0;
+
 	for (int b = 0;b < NUM_BINS;b++) {
-		float i_m[2], par_m[2], disp_m[2];
+		float i_m[2], par_m[2], perp_m[2], disp_m[2], disp2_m[2];
 		bool ok[2];
 		for (int pol = 0;pol < 2;pol++) {
 			const bin_t *rise = &r->bins[2 * pol][b];
@@ -559,16 +633,25 @@ static void add_run(data *d, dir_t *a) {
 			i_m[pol] = 0.5 * (rise->i / rise->n + fall->i / fall->n);
 			par_m[pol] = 0.5 * dt * ((rise->par - drift_par * rise->k) / rise->n +
 					(fall->par - drift_par * fall->k) / fall->n);
+			perp_m[pol] = 0.5 * dt * ((rise->perp - drift_perp * rise->k) / rise->n +
+					(fall->perp - drift_perp * fall->k) / fall->n);
 			disp_m[pol] = 0.5 * ((rise->disp - drift_disp * rise->k) / rise->n +
 					(fall->disp - drift_disp * fall->k) / fall->n);
-			a->i[pol][b] += i_m[pol];
-			a->par[pol][b] += par_m[pol];
-			a->perp[pol][b] += 0.5 * dt * ((rise->perp - drift_perp * rise->k) / rise->n +
-					(fall->perp - drift_perp * fall->k) / fall->n);
-			a->disp[pol][b] += disp_m[pol];
-			a->disp2[pol][b] += 0.5 * ((rise->disp2 - drift_disp2 * rise->k) / rise->n +
+			disp2_m[pol] = 0.5 * ((rise->disp2 - drift_disp2 * rise->k) / rise->n +
 					(fall->disp2 - drift_disp2 * fall->k) / fall->n);
+			a->i[pol][b] += i_m[pol];
+			a->i_perp[pol][b] += 0.5 * (rise->i_perp / rise->n + fall->i_perp / fall->n);
+			a->par[pol][b] += par_m[pol];
+			a->perp[pol][b] += perp_m[pol];
+			a->disp[pol][b] += disp_m[pol];
+			a->disp2[pol][b] += disp2_m[pol];
 			a->n[pol][b]++;
+		}
+
+		// On the q axis the d axis flux is the flux across the current with the sign turned
+		if (entry) {
+			entry->psi_d[b] = ok[0] && ok[1] ? perp_m[1] - perp_m[0] : NAN;
+			entry->disp2[b] = ok[0] && ok[1] ? disp2_m[0] - disp2_m[1] : 0.0;
 		}
 
 		/*
@@ -588,12 +671,29 @@ static void add_run(data *d, dir_t *a) {
 		}
 	}
 
+	if (entry) {
+		d->reps_n = rep + 1;
+	}
+
 	a->peak = r->i_peak;
 	a->drift_par = fmaxf(a->drift_par, fabsf(r->par * dt));
 	a->drift_perp = fmaxf(a->drift_perp, fabsf(r->perp * dt));
 	a->duty_max = fmaxf(a->duty_max, r->duty_max);
 	a->disp_max = fmaxf(a->disp_max, r->disp_max);
 	d->dt = dt;
+}
+
+// Each repeat comes to the alignment from the other side, see align, and with the order alternating the order
+// changes with the side, so that an even number of repeats cancels both. A locked rotor stays at the position
+// of the first alignment.
+static float rep_order(const data *d, int rep) {
+	return d->order != 0.0 ? d->order : ((rep & 1) ? -1.0 : 1.0);
+}
+static float rep_side(const data *d, int rep) {
+	return d->locked ? 0.0 : ((rep & 1) ? -1.0 : 1.0);
+}
+static float rep_position(const data *d, int rep) {
+	return d->locked ? 0.0 : position(rep, d->repeats);
 }
 
 static void measure(data *d) {
@@ -605,6 +705,7 @@ static void measure(data *d) {
 	d->k_motion = 0.0;
 	d->motion_rw = 0.0;
 	d->motion_ww = 0.0;
+	d->reps_n = 0;
 	const float i_lim = VESC_IF->get_cfg_float(CFG_PARAM_l_current_max);
 	const float i_max = fminf(d->current, i_lim);
 	const float i_d_max = fminf(d->current_d, i_lim);
@@ -637,13 +738,16 @@ static void measure(data *d) {
 	const int n_settle = (int)(d->t_settle / d->dt) + PRE_SAMPLES;
 	d->n_settle = n_settle > MAX_SETTLE ? MAX_SETTLE : n_settle;
 
+	if (d->locked && !wait_lock(d)) {
+		return;
+	}
+
 	for (int rep = 0;rep < d->repeats;rep++) {
 		// Each repeat at another rotor position, which averages the slotting, cogging and the phases, see
 		// position, and approached from the other side, which cancels the friction, see align
-		const float phase_align = position(rep, d->repeats);
-		const float side = (rep & 1) ? -1.0 : 1.0;
-		// With the order alternating with the side, an even number of repeats cancels both
-		const float order = d->order != 0.0 ? d->order : side;
+		const float phase_align = rep_position(d, rep);
+		const float side = rep_side(d, rep);
+		const float order = rep_order(d, rep);
 
 		for (int j = 0;j < d->n_dirs;j++) {
 			dir_t *a = &d->dir[j];
@@ -665,7 +769,7 @@ static void measure(data *d) {
 							rep == 0 && a->angle == 0.0)) {
 				return;
 			}
-			add_run(d, a);
+			add_run(d, a, rep);
 			a->swing = fmaxf(a->swing, swing);
 
 			// The current lags the reference, so the next run scales the reference for the peak to reach the target
@@ -679,7 +783,8 @@ static void measure(data *d) {
 	}
 
 	if (d->state == STATE_RUNNING) {
-		d->k_motion = d->motion_ww > 0.0 ? d->motion_rw / d->motion_ww : 0.0;
+		// On a locked rotor the polarities differ only by other errors, which the fit would take as motion
+		d->k_motion = d->motion_ww > 0.0 && !d->locked ? d->motion_rw / d->motion_ww : 0.0;
 		d->state = STATE_DONE;
 	}
 }
@@ -702,8 +807,8 @@ static void thd(void *arg) {
 static lbm_value ext_start(lbm_value *args, lbm_uint argn) {
 	data *d = (data*)ARG;
 
-	if (argn < 2 || argn > 9) {
-		VESC_IF->lbm_set_error_reason("Format: (ext-sat-start current current-d optAngles optRampMs optAlignCurrent optRepeats optSettleMs optRes optOrder)");
+	if (argn < 2 || argn > 10) {
+		VESC_IF->lbm_set_error_reason("Format: (ext-sat-start current current-d optAngles optRampMs optAlignCurrent optRepeats optSettleMs optRes optOrder optLocked)");
 		return VESC_IF->lbm_enc_sym_eerror;
 	}
 
@@ -713,7 +818,7 @@ static lbm_value ext_start(lbm_value *args, lbm_uint argn) {
 		}
 	}
 
-	if (d->state == STATE_START || d->state == STATE_RUNNING) {
+	if (d->state == STATE_START || d->state == STATE_RUNNING || d->state == STATE_LOCK) {
 		return VESC_IF->lbm_enc_sym_nil;
 	}
 
@@ -745,6 +850,9 @@ static lbm_value ext_start(lbm_value *args, lbm_uint argn) {
 	if (!d->trace) {
 		d->trace = VESC_IF->malloc(TRACE_LEN * sizeof(*d->trace));
 	}
+	if (!d->reps) {
+		d->reps = VESC_IF->malloc(MAX_REPS_LOG * sizeof(rep_t));
+	}
 
 	d->current = fmaxf(VESC_IF->lbm_dec_as_float(args[0]), 0.0);
 	d->current_d = fmaxf(VESC_IF->lbm_dec_as_float(args[1]), 0.0);
@@ -759,6 +867,7 @@ static lbm_value ext_start(lbm_value *args, lbm_uint argn) {
 	d->res_arg = argn > 7 ? VESC_IF->lbm_dec_as_float(args[7]) : 0.0;
 	const int order = argn > 8 ? VESC_IF->lbm_dec_as_i32(args[8]) : 0;
 	d->order = order > 0 ? 1.0 : (order < 0 ? -1.0 : 0.0);
+	d->locked = argn > 9 && VESC_IF->lbm_dec_as_i32(args[9]) != 0;
 
 	const int motor = VESC_IF->mc_get_motor_thread();
 	d->motor = motor > 0 ? motor : 1;
@@ -770,8 +879,17 @@ static lbm_value ext_start(lbm_value *args, lbm_uint argn) {
 static lbm_value ext_stop(lbm_value *args, lbm_uint argn) {
 	(void)args; (void)argn;
 	data *d = (data*)ARG;
-	if (d->state == STATE_START || d->state == STATE_RUNNING) {
+	if (d->state == STATE_START || d->state == STATE_RUNNING || d->state == STATE_LOCK) {
 		d->state = STATE_STOPPED;
+	}
+	return VESC_IF->lbm_enc_sym_true;
+}
+
+static lbm_value ext_continue(lbm_value *args, lbm_uint argn) {
+	(void)args; (void)argn;
+	data *d = (data*)ARG;
+	if (d->state == STATE_LOCK) {
+		d->state = STATE_RUNNING;
 	}
 	return VESC_IF->lbm_enc_sym_true;
 }
@@ -792,9 +910,10 @@ static lbm_value float_list(const float *v, int n) {
 
 /*
  * The point of one bin at one angle and polarity as (id iq psi-d psi-q n raw-psi-d raw-psi-q), in the frame
- * of the rotor and corrected for the motion. psi-d is the change of the d axis flux from the magnet flux. n is
- * the number of runs that measured the bin, and the result is nil when there were none. The raw flux is the
- * same without the motion correction, to see what the correction takes out.
+ * of the rotor and corrected for the motion. id and iq are the measured current, with the cross current that
+ * the current controller leaves, as that moves the flux too. psi-d is the change of the d axis flux from the
+ * magnet flux. n is the number of runs that measured the bin, and the result is nil when there were none. The
+ * raw flux is the same without the motion correction, to see what the correction takes out.
  */
 static lbm_value ext_result(lbm_value *args, lbm_uint argn) {
 	data *d = (data*)ARG;
@@ -823,6 +942,7 @@ static lbm_value ext_result(lbm_value *args, lbm_uint argn) {
 	const float i = a->i[pol][b] / n;
 	const float par = a->par[pol][b] / n;
 	const float perp = a->perp[pol][b] / n;
+	const float i_perp = a->i_perp[pol][b] / n;
 
 	// The motion error is psi_m * angle on the q axis and -psi_m * angle^2 / 2 on the d axis
 	const float k = d->k_motion;
@@ -834,17 +954,39 @@ static lbm_value ext_result(lbm_value *args, lbm_uint argn) {
 		psi_d += 0.5 * k * k / d->psim * a->disp2[pol][b] / n;
 	}
 
-	const float v[] = {i * c, i * s, psi_d, psi_q, n, raw_d, raw_q};
+	const float v[] = {i * c - i_perp * s, i * s + i_perp * c, psi_d, psi_q, n, raw_d, raw_q};
 	return float_list(v, 7);
 }
 
-// (dt settle-time angles k-motion trace-length order). k-motion is signed: rotor motion toward the current gives it above zero,
-// so below zero the polarities differ by something else.
+// (dt settle-time angles k-motion trace-length order repeats-logged locked). k-motion is signed: rotor motion toward the current
+// gives it above zero, so below zero the polarities differ by something else.
 static lbm_value ext_info(lbm_value *args, lbm_uint argn) {
 	(void)args; (void)argn;
 	data *d = (data*)ARG;
-	const float v[] = {d->dt, d->n_settle * d->dt, d->n_dirs, d->k_motion, d->trace_n, d->order};
-	return float_list(v, 6);
+	const float v[] = {d->dt, d->n_settle * d->dt, d->n_dirs, d->k_motion, d->trace_n, d->order, d->reps_n, d->locked};
+	return float_list(v, 8);
+}
+// Repeat r as (position order side psi-d...), see rep_t, with the rotor position in electrical degrees and the
+// difference of psi-d for each bin with the motion correction, nan where a polarity has no data, or nil
+static lbm_value ext_rep(lbm_value *args, lbm_uint argn) {
+	data *d = (data*)ARG;
+
+	if (argn != 1 || !VESC_IF->lbm_is_number(args[0])) {
+		return VESC_IF->lbm_enc_sym_eerror;
+	}
+
+	const int r = VESC_IF->lbm_dec_as_i32(args[0]);
+	if (r < 0 || r >= d->reps_n) {
+		return VESC_IF->lbm_enc_sym_nil;
+	}
+
+	const rep_t *e = &d->reps[r];
+	const float scale = d->psim > 0.0 ? 0.5 * d->k_motion * d->k_motion / d->psim : 0.0;
+	float v[3 + NUM_BINS] = {rep_position(d, r), rep_order(d, r), rep_side(d, r)};
+	for (int b = 0;b < NUM_BINS;b++) {
+		v[3 + b] = e->psi_d[b] + scale * e->disp2[b];
+	}
+	return float_list(v, 3 + NUM_BINS);
 }
 
 // Sample k of the trace as (time ref i-par i-perp psi-par disp), time from the start of the integration and
@@ -892,7 +1034,7 @@ static void stop(void *arg) {
 	d->run.active = false;
 	VESC_IF->mc_set_pwm_callback(0);
 	VESC_IF->request_terminate(d->thread);
-	if (d->state == STATE_RUNNING) {
+	if (d->state == STATE_RUNNING || d->state == STATE_LOCK) {
 		VESC_IF->mc_release_motor();
 	}
 	if (d->dir) {
@@ -900,6 +1042,9 @@ static void stop(void *arg) {
 	}
 	if (d->trace) {
 		VESC_IF->free(d->trace);
+	}
+	if (d->reps) {
+		VESC_IF->free(d->reps);
 	}
 	VESC_IF->free(d);
 }
@@ -918,11 +1063,13 @@ INIT_FUN(lib_info *info) {
 
 	VESC_IF->lbm_add_extension("ext-sat-start", ext_start);
 	VESC_IF->lbm_add_extension("ext-sat-stop", ext_stop);
+	VESC_IF->lbm_add_extension("ext-sat-continue", ext_continue);
 	VESC_IF->lbm_add_extension("ext-sat-state", ext_state);
 	VESC_IF->lbm_add_extension("ext-sat-result", ext_result);
 	VESC_IF->lbm_add_extension("ext-sat-info", ext_info);
 	VESC_IF->lbm_add_extension("ext-sat-dir", ext_dir);
 	VESC_IF->lbm_add_extension("ext-sat-trace", ext_trace);
+	VESC_IF->lbm_add_extension("ext-sat-rep", ext_rep);
 
 	d->thread = VESC_IF->spawn(thd, 2048, "Standstill Sat", d);
 
