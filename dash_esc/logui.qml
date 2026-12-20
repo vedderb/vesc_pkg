@@ -128,6 +128,13 @@ Item {
 
                     CheckBox {
                         Layout.columnSpan: 2
+                        id: binaryLog
+                        text: "Efficient binary logs"
+                        enabled: typeof VescIf.openLogForAnalysis === "function"
+                    }
+
+                    CheckBox {
+                        Layout.columnSpan: 2
                         id: startAtBoot
                         text: "Start logging at boot"
                     }
@@ -146,7 +153,7 @@ Item {
                             text: "Start Log"
 
                             onClicked: {
-                                var cmd = "(start-log " + makeArgStr() + ")"
+                                var cmd = "(start-log " + makeArgStr() + " " + binaryLog.checked + ")"
                                 sendCode(cmd)
                             }
                         }
@@ -529,7 +536,8 @@ Item {
                     sendCode(
                     "(save-config " + makeArgStr() + " " +
                     startAtBoot.checked + " " +
-                    parseFloat(thrModeBox.currentIndex + 2).toFixed(0) + ")"
+                    parseFloat(thrModeBox.currentIndex + 2).toFixed(0) + " " +
+                    binaryLog.checked + ")"
                     )
                     sendCode("(save-modes " + makeModeStr() + ")")
                 }
@@ -597,6 +605,7 @@ Item {
                 canLog.checked = Number(tokens[6])
                 bmsLog.checked = Number(tokens[7])
                 thrModeBox.currentIndex = Number(tokens[8]) - 2
+                binaryLog.checked = Number(tokens[9])
                 } else if (str.startsWith("msg ")) {
                 var msg = str.substring(4)
                 VescIf.emitMessageDialog("Logger", msg, false, false)
