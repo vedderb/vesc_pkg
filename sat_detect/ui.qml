@@ -29,7 +29,7 @@ Item {
     readonly property int opLcHfi: 1
     readonly property int opFlux: 2
     readonly property int sensorModeLcHfi: 10
-    readonly property int observerFlux: 7
+    readonly property int observerFlux: 4
     readonly property int ccDecouplingCrossBemf: 3
 
     property var codes: [
@@ -80,7 +80,7 @@ Item {
                     onClicked: start(opFlux)
                     hoverEnabled: true
                     ToolTip.visible: hovered
-                    ToolTip.text: "Measures the resistance, the voltage lost in the dead time and how Lq saturates, for the saturated flux observer. About 5 seconds."
+                    ToolTip.text: "Measures the resistance, the voltage lost in the dead time and how Lq saturates, for the saturated flux observer. About 2 seconds."
                     ToolTip.delay: 300
                 }
 
@@ -91,7 +91,7 @@ Item {
                     onClicked: start(opLcHfi)
                     hoverEnabled: true
                     ToolTip.visible: hovered
-                    ToolTip.text: "Finds the magnet pole, pulls the rotor to known angles and measures how load turns the saliency, for LC-HFI. Up to 30 seconds."
+                    ToolTip.text: "Finds the magnet pole, pulls the rotor to known angles and measures how load turns the saliency, for LC-HFI. About 15 seconds, longer on a motor with little saliency."
                     ToolTip.delay: 300
                 }
 
@@ -404,6 +404,30 @@ Item {
         return "<tr><td>" + name + "</td><td align='right'>" + measured + "</td><td align='right'>" + configured + "</td></tr>"
     }
 
+    // Which limit or idle check ended the calibration, see WHY_ in code.c
+    function limitText(r) {
+        if ((r.code !== 8 && r.code !== 10) || r.why === undefined) {
+            return ""
+        }
+        var a = r.whyA.toFixed(1), b = r.whyB.toFixed(1)
+        return [
+            "",
+            " The firmware stopped the drive at " + a + " V. The sum of the phase currents before reached " + b +
+                " A, with an RMS of " + r.whyC.toFixed(1) + " A. It stops at its input voltage limits, when the motor current limits" +
+                " went below the calibration current, or when the phase currents did not add up to zero.",
+            " The input voltage went to " + a + " V from " + b + " V at the start, beyond the −11 % to +7 % that the calibration allows.",
+            " The current reached " + a + " A, where this step allows " + b + " A.",
+            " The drive asked for " + a + " A with an estimated current of " + b + " A, beyond what this step allows.",
+            " The probe pulses did not fit in the " + a + " V that the drive left.",
+            " The firmware refused a voltage of " + a + " V, where it takes up to " + b + " V.",
+            " The calibration current of " + a + " A is below the " + b + " A that the current sensors resolve.",
+            " The firmware did not start the drive, at " + a + " ERPM. It starts below 10 ERPM, with the motor off, no input holding it and its previous drive released.",
+            " The firmware did not switch on the bridge, at " + a + " ERPM, as the phase currents read above its idle limit" +
+                " in three samples in a row with the bridge off.",
+            " The rotor did not come to rest within 0.75 s after a sequence: " + a + " ERPM at the end, up to " + b + " ERPM."
+        ][r.why] || ""
+    }
+
     function updateTable() {
         configChanges = changesFrom()
         plot.requestPaint()
@@ -423,7 +447,7 @@ Item {
             s += "</table><p>Swing current " + res.current.toFixed(1) + " A, peak " + res.peak.toFixed(1) + " A" +
                     (res.measured ? "" : ", without the q axis ramps: the response was small, so the values are estimates") +
                     ". Lq secant " + (res.secLow * 1e6).toFixed(1) + " µH at 30 % and " + (res.secHigh * 1e6).toFixed(1) +
-                    " µH at 70 % of the current, pulse Lq " + (res.lq * 1e6).toFixed(1) + " µH.</p>"
+                    " µH at 70 % of the current, pulse Lq " + (res.lq * 1e6).toFixed(1) + " µH." + limitText(res) + "</p>"
         } else {
             var c = configLcHfi()
             var good = res.code === 0
@@ -438,7 +462,8 @@ Item {
             s += row("Slots (%)", f(res.slot, 2), c.slot.toFixed(2))
             s += row("Sensor mode", good ? "LC-HFI" : "", mMcConf.getParamEnum("foc_sensor_mode") === sensorModeLcHfi ? "LC-HFI" : "Other")
             s += "</table><p>Saliency " + (res.saliency * 100).toFixed(1) + " %, SNR " + res.snr.toFixed(1) +
-                    ", pole at " + res.angle.toFixed(0) + "°, peak current " + res.peak.toFixed(1) + " A.</p>"
+                    ", pole at " + res.angle.toFixed(0) + "°, peak current " + res.peak.toFixed(1) + " A" +
+                    (good ? ", measured at " + res.places + " rotor angles" : "") + "." + limitText(res) + "</p>"
         }
         table.text = s
     }
@@ -720,11 +745,13 @@ Item {
             } else if (str.startsWith("res ")) {
                 if (v.length >= 16 && v[0] === opFlux) {
                     res = {code: v[1], percent: v[2], drop: v[3], deadUs: v[4], r: v[5], measured: v[6] !== 0, current: v[7],
-                        peak: v[8], pm: v[9], secLow: v[10], secHigh: v[11], motion: v[12], ld: v[13], lq: v[14], bus: v[15]}
+                        peak: v[8], pm: v[9], secLow: v[10], secHigh: v[11], motion: v[12], ld: v[13], lq: v[14], bus: v[15],
+                        why: v[16], whyA: v[17], whyB: v[18], whyC: v[19]}
                 } else if (v.length >= 19 && v[0] === opLcHfi) {
                     res = {code: v[1], invert: v[2] !== 0, bias: v[3], floor: v[4], load: v[5], current: v[6], cross0: v[7],
                         cross1: v[8], slot: v[9], angle: v[10], peak: v[11], snr: v[12], saliency: v[13], span: v[14],
-                        ld: v[16], lq: v[17], bus: v[18]}
+                        places: v[15], ld: v[16], lq: v[17], bus: v[18], why: v[19], whyA: v[20], whyB: v[21],
+                        whyC: v[22]}
                 }
                 pts = []
                 fetch(1)

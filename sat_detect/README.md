@@ -12,7 +12,7 @@ Holds the rotor on phase A at two currents for the resistance and the voltage th
 
 ## LC-HFI
 
-Scans the rotor with voltage pulses to find the saliency and the magnet pole, pulls the rotor to known angles with current and scans again, then reverses the q current faster than the rotor can follow at several currents and measures how load turns the axis of largest response. It takes up to 30 seconds.
+Scans the rotor with voltage pulses to find the saliency and the magnet pole, pulls the rotor to known angles with current and scans again, then reverses the q current faster than the rotor can follow at several currents and measures how load turns the axis of largest response. It takes about 15 seconds, longer on a motor with little saliency.
 
 **Cross Response** plots what a carrier on the pole draws across itself under load, with the fit that LC-HFI uses to take it out of the angle, **Saliency** what is left of the saliency there. Apply writes the profile and selects LC-HFI as the sensor mode.
 

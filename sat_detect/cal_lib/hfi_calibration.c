@@ -53,12 +53,14 @@
 // Periods for the current to fall at the end.
 #define CAL_REST 12
 // The response under load varies with the slots that the rotor faces.
-// Measure with the rotor at up to this many angles, CAL_PLACE apart. Three
-// angles a third of a sixth of a turn apart cancel the sixth and twelfth
-// harmonic. A whole sixth more makes a rotor that did not follow show,
-// and the angles so far then have to do.
-#define CAL_PLACES 3
-#define CAL_PLACE 1.3963f
+// Measure with the rotor at up to this many angles, CAL_PLACE apart. Five
+// angles a fifth of a turn apart cancel the harmonics up to the fourth and
+// the sixth and twelfth, of which slots give the sixth and twelfth, and
+// what is fixed to the stator, as unequal phase shunts, the second. The
+// step is large enough that a rotor that did not follow shows, and the
+// angles so far then have to do.
+#define CAL_PLACES 5
+#define CAL_PLACE 1.2566f
 // The carrier volts of a hold are averaged over this many seconds.
 #define CAL_STIFF .03f
 // The angles of the holds fit the slots with a cosine part below this share
@@ -483,7 +485,7 @@ static float place(float off, float *slid, bool *flip) {
 // The slots of the stator make both responses of the carrier swing six
 // times in a turn of the rotor: the one along the carrier as the cosine of
 // six times the angle, and the one across it, which the estimator takes
-// for an angle, as the sine. The holds are a third of that swing apart. A
+// for an angle, as the sine. The holds are a fifth of that swing apart. A
 // rotor that cogs or sticks lags the current as well, which only the
 // angle shows. So the two must agree in sign, and the smaller one counts.
 static float slots(const cal_hold_t *hold, float to) {
