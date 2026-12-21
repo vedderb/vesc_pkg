@@ -6,6 +6,9 @@
 
 (def seq 0)
 (def acked 0)
+; Number of the latest run. The thread of an earlier run may still wait or repeat its last message when the
+; next one starts, and then stops, so that it neither reports the next run nor ends it for the UI.
+(def run-nr 0)
 
 ; Every message of the UI shows that it is still there. The calibration stops within a second of the last.
 (defun alive () (ext-cal-alive))
@@ -16,14 +19,15 @@
 })
 
 ; Sends with a sequence number until the UI acknowledges it, as send-data loses data on a short link
-; dropout. Gives up after 5 s, by when the calibration has stopped without the UI.
-(defun send-acked (str) {
+; dropout. Gives up after 5 s, by when the calibration has stopped without the UI, or when a run after nr
+; has started.
+(defun send-acked (nr str) {
         (setq seq (+ seq 1))
         (var tries 0)
-        (loopwhile (and (< acked seq) (< tries 25)) {
+        (loopwhile (and (= nr run-nr) (< acked seq) (< tries 25)) {
                 (send-data (str-merge (str-from-n seq) " " str))
                 (var t0 (systime))
-                (loopwhile (and (< acked seq) (< (secs-since t0) 0.2)) (sleep 0.01))
+                (loopwhile (and (= nr run-nr) (< acked seq) (< (secs-since t0) 0.2)) (sleep 0.01))
                 (setq tries (+ tries 1))
         })
 })
@@ -50,19 +54,21 @@
                 (conf-get 'l-current-min) (conf-get 'l-current-min-scale) (conf-get 'l-abs-current-max)
                 dead-time-us))
         (if started {
+                (setq run-nr (+ run-nr 1))
+                (var nr run-nr)
                 (sleep 0.05)
                 (var shown -1)
-                (loopwhile (busy) {
+                (loopwhile (and (= nr run-nr) (busy)) {
                         (var progress (ix (ext-cal-state) 3))
                         (if (not (= progress shown)) {
-                                (send-acked (nums-str "run" (list progress)))
+                                (send-acked nr (nums-str "run" (list progress)))
                                 (setq shown progress)
                         })
                         (sleep 0.1)
                 })
-                (send-acked (nums-str "end" (ext-cal-state)))
+                (send-acked nr (nums-str "end" (ext-cal-state)))
         }
-        (send-acked "busy"))
+        (send-acked run-nr "busy"))
 })
 
 (defun start (op dead-time-us) {
