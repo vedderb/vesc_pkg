@@ -44,8 +44,8 @@
         (and (> state 0) (< state 3))
 })
 
-; op is 1 for LC-HFI and 2 for the flux observer. conf-get has no dead time, so the UI sends it. Sends
-; (run progress) as the calibration goes on and (end state code op progress) at the end.
+; op is 1 for LC-HFI, 2 for the flux observer and 3 for the saturation model. conf-get has no dead time,
+; so the UI sends it. Sends (run progress) as the calibration goes on and (end state code op progress) at the end.
 (defun run (op dead-time-us) {
         (var started (ext-cal-start op (conf-get 'motor-type) (conf-get 'foc-f-zv) (conf-get 'foc-motor-l)
                 (conf-get 'foc-motor-ld-lq-diff) (conf-get 'foc-motor-r) (conf-get 'foc-motor-flux-linkage)

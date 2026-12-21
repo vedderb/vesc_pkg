@@ -1,6 +1,6 @@
 TARGET = cal_lib
 
-SOURCES = code.c hfi_calibration.c hfi_saturation.c foc_flux_calibration.c lib_math.c
+SOURCES = code.c hfi_calibration.c hfi_saturation.c foc_flux_calibration.c sat_model.c lib_math.c
 
 # The firmware builds the estimator without contraction of multiply-add, and
 # sqrtf becomes an instruction without errno.

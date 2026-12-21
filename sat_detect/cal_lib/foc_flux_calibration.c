@@ -59,7 +59,7 @@ static bool magnet_dominant(const foc_flux_test_t *t) {
 // Align on phase A so the signs of B and C are well defined. The transverse
 // circuit acts as an electrical damper while the rotor settles.
 static __attribute__((noinline)) foc_flux_result align(foc_flux_test_t *t, float bus, float ia, float ib, float va,
-		float *alpha, float *beta) {
+		float ma, float *alpha, float *beta) {
 	int ms = t->ms;
 	int duration = t->stage == ALIGN ? t->hold : (t->stage == RELEASE ? 60 : 168) * ms;
 	int n = ++t->tick;
@@ -88,6 +88,7 @@ static __attribute__((noinline)) foc_flux_result align(foc_flux_test_t *t, float
 	if (n > duration - samples) {
 		t->sum_i += ia;
 		t->sum_v += .5f * (t->last_v + va);
+		t->sum_m += ma;
 	}
 	t->last_v = va;
 	if (n < duration) {
@@ -96,6 +97,7 @@ static __attribute__((noinline)) foc_flux_result align(foc_flux_test_t *t, float
 
 	float i = t->sum_i / samples;
 	float v = t->sum_v / samples;
+	float m = t->sum_m / samples;
 	int next = t->stage + 1;
 	// After the q-axis ramps these two stages brake and release the
 	// rotor. Keep the original resistance and dead-time estimates.
@@ -107,30 +109,35 @@ static __attribute__((noinline)) foc_flux_result align(foc_flux_test_t *t, float
 	} else if (t->stage == ALIGN) {
 		t->high_i = i;
 		t->high_v = v;
+		t->high_m = m;
 	} else if (t->stage == LOW_CURRENT) {
 		if (!(t->high_i - i > .45f * t->high && i > .20f * t->high)) {
 			return FLUX_INCONCLUSIVE;
 		}
-		float r = (t->high_v - v) / (t->high_i - i);
-		float dead = (v - r * i) * .5625e6f * t->dt / bus;
-		if (!(r > .125f * t->initial_r && r < 1.25f * t->initial_r && dead > 0.f && dead < 2.f)) {
+		t->low_i = i;
+		t->low_v = v;
+		t->low_m = m;
+	} else if (t->stage == CHECK_SLOPE) {
+		// In the dead time the current of a phase swings the charge of its
+		// switch node, in a time inversely proportional to the current. The
+		// voltage lost so grows as A - B / i, and between two levels its slope
+		// reads as resistance, 1 to 7 % of it with the bridges of the test
+		// harness and more at a higher bus voltage. Three levels give R and B.
+		float s_low = (t->high_v - t->low_v) / (t->high_i - t->low_i);
+		float s_mid = (t->high_v - v) / (t->high_i - i);
+		float b = max_f(0.f, (s_low - s_mid) * t->high_i * i * t->low_i / (i - t->low_i));
+		float r = s_low - b / (t->high_i * t->low_i);
+		float dead = (t->high_v - r * t->high_i) * .5625e6f * t->dt / bus;
+		if (!(i - t->low_i > .20f * t->high && t->high_i - i > .20f * t->high &&
+				r > .125f * t->initial_r && r < 1.25f * t->initial_r && dead > 0.f && dead < 2.f)) {
 			return FLUX_INCONCLUSIVE;
 		}
 		t->resistance = r;
 		t->dead_us = dead;
-		// On high-voltage drives the switching loss can dominate the
-		// original V/I reading. Confirm a large correction at the midpoint
-		// before replacing R and the current controller's integral gain.
-		if (r > .25f * t->initial_r) {
-			next = RELEASE;
-		}
-	} else if (t->stage == CHECK_SLOPE) {
-		float di = t->high_i - i;
-		float expected = t->resistance * di;
-		if (!(di > .20f * t->high && di < .42f * t->high &&
-				fabsf(t->high_v - v - expected) < .12f * expected)) {
-			return FLUX_INCONCLUSIVE;
-		}
+		// The voltage at the phases has the dead time in it and not the
+		// bridge, as the detection of the firmware and its observer below
+		// foc_phase_filter_max_erpm take it
+		t->r_phases = (t->high_m - t->low_m) / (t->high_i - t->low_i);
 	} else if (t->stage == RELEASE) {
 		bool small = small_response(t);
 		if (small) {
@@ -146,7 +153,7 @@ static __attribute__((noinline)) foc_flux_result align(foc_flux_test_t *t, float
 		float drive = t->current * max_f(2.2f * t->resistance, t->lq / (ramp_samples * t->dt));
 		t->probe = min_f(t->voltage, max_f(drive, 1.4e-6f * bus * t->dead_us / t->dt));
 	}
-	t->sum_i = t->sum_v = 0.f;
+	t->sum_i = t->sum_v = t->sum_m = 0.f;
 	t->tick = 0;
 	t->stage = next;
 	return FLUX_MEASURING;
@@ -285,10 +292,10 @@ static __attribute__((noinline)) foc_flux_result swing(foc_flux_test_t *t, float
 }
 
 __attribute__((cold)) foc_flux_result foc_flux_step(foc_flux_test_t *t, float bus, float ia, float ib,
-		float va, float vb, float *alpha, float *beta) {
+		float va, float vb, float ma, float *alpha, float *beta) {
 	*alpha = *beta = 0.f;
 	if (t->stage <= RELEASE) {
-		return align(t, bus, ia, ib, va, alpha, beta);
+		return align(t, bus, ia, ib, va, ma, alpha, beta);
 	}
 	if (t->stage == DAMP) {
 		return ++t->tick >= 240 * t->ms ? FLUX_COMPLETE : FLUX_MEASURING;
