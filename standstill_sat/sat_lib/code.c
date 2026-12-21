@@ -305,8 +305,11 @@ static void pwm_cb(void) {
 		r->duty_max = fmaxf(r->duty_max, fabsf(VESC_IF->mc_get_duty_cycle_now()));
 	}
 
-	// The dead time compensated voltage of the next cycle, without the filter that foc_get_vd has at low
-	// speed, which would make the flux lag the current
+	// The voltage of the next cycle, without the filter that foc_get_vd has at low speed, which would make
+	// the flux lag the current. From firmware 8.00 it is also without the dead time compensation, which
+	// takes the sign of the lagging filtered current and kept it at zero current, so that in a simulation it
+	// put the inductance at zero current up to 87 % high. The dead time itself is odd in the current and
+	// cancels between the triangles.
 	r->vd_last = VESC_IF->foc_get_vd_raw();
 	r->vq_last = VESC_IF->foc_get_vq_raw();
 	r->id_last = id;
