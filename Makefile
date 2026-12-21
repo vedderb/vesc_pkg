@@ -6,7 +6,7 @@ PKGS += dash35b vl_bike_39p lib_bq27441 boosted_doctor dash16
 PKGS += lib_tca9534 UnleashedCreativityLights wheelie_limiter wheel-e
 PKGS += mt6701_config mtpa_sweep dash_esc vesc_scooter_support lib_esp_led_strip vl_link_status
 PKGS += scooter_dashboard_support vesc_x3_bridge legacy_dc_dpv
-PKGS += dash_vdisp slcan_adapter swd_prog standstill_sat
+PKGS += dash_vdisp slcan_adapter swd_prog standstill_sat sat_detect
 
 TEST_PKGS = blacktip_dpv
 
