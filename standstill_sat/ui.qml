@@ -91,15 +91,15 @@ Item {
                 Layout.fillWidth: true
                 columns: container.width > 700 ? 4 : 2
 
-                Label { id: lbl1; text: "Current (A)"; tip: "Peak current of the triangles, at most the motor current limit. The controller, the motor and the supply must deliver it for a few milliseconds." }
+                Label { id: lbl1; text: "Current (A)"; tip: "Peak current of the triangles, at most 85 % of the motor current limits, as the current may run ahead of the ramps. The controller, the motor and the supply must deliver it for a few milliseconds." }
                 Param { label: lbl1; id: current; from: 1; to: 1000; value: 50 }
                 Label { id: lbl2; text: "D Current (A)"; tip: "Largest d axis current, in both directions. The map, and the MTPA angle, only reach the negative d axis current that was measured. Negative d axis current works against the magnets, so stay within what the motor is rated for. 0 measures only the q axis." }
                 Param { label: lbl2; id: currentD; from: 0; to: 1000; value: 30 }
                 Label { id: lbl6; text: "Angles"; tip: "Current angles from the q axis to the negative d axis, evenly spaced. Each is also measured in the opposite direction, which gives the positive d axis side of the map. More angles resolve the map better and take longer." }
                 Param { label: lbl6; id: angles; from: 2; to: 10; value: 7 }
-                Label { id: lbl3; text: "Ramp (ms)"; tip: "Time of each ramp from zero to the peak current. The torque turns the rotor by the square of this time. That is corrected for, but less well the more it turns, so keep it short. It is made longer when the voltage cannot ramp the current that fast, and a slow current controller keeps the peak below the target." }
+                Label { id: lbl3; text: "Ramp (ms)"; tip: "Shortest time of each ramp from zero to the peak current, where 0 ramps as fast as the voltage allows. The torque turns the rotor by the square of this time. That is corrected for, but less well the more it turns, so keep it short." }
                 Param {
-                    label: lbl3; id: rampMs; from: 2; to: 100; value: 10
+                    label: lbl3; id: rampMs; from: 0; to: 100; value: 0
                     textFromValue: function(v) { return (v / 10).toFixed(1) }
                     valueFromText: function(t) { return Math.round(parseFloat(t) * 10) }
                 }
@@ -344,7 +344,8 @@ Item {
         plot.requestPaint()
         sendCode("(start " + current.value + " " + currentD.value + " " + angles.value + " " +
                  (rampMs.value / 10).toFixed(1) + " " + alignCurrent.value + " " + repeats.value + " " +
-                 (measRes.checked ? 1 : 0) + " " + [0, 1, -1][triOrder.currentIndex] + " " + (locked.checked ? 1 : 0) + ")")
+                 (measRes.checked ? 1 : 0) + " " + [0, 1, -1][triOrder.currentIndex] + " " + (locked.checked ? 1 : 0) + " " +
+                 mMcConf.getParamDouble("foc_dt_us").toFixed(3) + ")")
     }
 
     // The machine parameters in the configuration, for the model lines
@@ -1435,7 +1436,6 @@ Item {
         var s = str
         var meas = dirs.filter(function(d) { return d && d.target > 0 })
         if (info && meas.length > 0) {
-            var maxDuty = mMcConf.getParamDouble("l_max_duty")
             var reach = meas.map(function(d) { return d.peak / d.target })
             s += ". Control loop " + (1e-3 / info.dt).toFixed(1) + " kHz, settling " + (info.settle * 1e3).toFixed(1) + " ms" +
                     ", ramp " + (Math.max.apply(null, meas.map(function(d) { return d.ramp })) * 1e3).toFixed(2) + " ms" +
@@ -1455,7 +1455,7 @@ Item {
             if (isFinite(swing)) {
                 s += ", and still swung by up to ±" + swing.toFixed(1) + "° electrical at the end of the alignment"
             }
-            if (Math.max.apply(null, meas.map(function(d) { return d.duty })) > 0.97 * maxDuty) {
+            if (Math.max.apply(null, meas.map(function(d) { return d.duty })) > 0.97) {
                 s += ". The ramps reached the voltage limit, make them longer"
             }
         }
@@ -1954,10 +1954,35 @@ Item {
         return res
     }
 
-    property var errors: ({"-1": "Stopped", "-2": "Stopped by a fault", "-3": "Timed out waiting for the control loop",
-                           "-4": "The firmware is too old", "-5": "The resistance takes all of the voltage at this current",
+    property var errors: ({"-1": "Stopped", "-2": "Stopped by a fault", "-3": "A run took longer than it may",
+                           "-4": "The firmware has no raw drive of the bridge for packages",
+                           "-5": "The voltage is too low for the resistance at this current, or the align current too low for it",
                            "-6": "The resistance measurement failed, by a fault or as the voltage did not grow with the current",
-                           "-7": "Timed out waiting for the rotor to be locked"})
+                           "-7": "Timed out waiting for the rotor to be locked",
+                           "-8": "A current or the input voltage went out of its limits, or the current limits are too low",
+                           "-9": "The motor must be off and at rest, and the other motor of a dual controller off as well",
+                           "-10": "An interrupt of the motor came late",
+                           "-11": "The current did not follow the ramps, or the motor configuration does not allow the drive. It needs FOC with V0 sampling and a detected motor"})
+
+    // The limit or the check of the motor at rest that stopped the run, from the values after the state, see WHY_
+    // in raw_drive.h
+    function whyText(v) {
+        var a = (v[2] || 0).toFixed(1), b = (v[3] || 0).toFixed(1)
+        return [
+            "",
+            ". The firmware stopped the drive at " + a + " V. The sum of the phase currents before reached " + b +
+                " A, with an RMS of " + (v[4] || 0).toFixed(1) + " A. It stops at its input voltage limits, when the motor current" +
+                " limits went below those in the configuration, or when the phase currents did not add up to zero",
+            "",
+            ". The current reached " + a + " A, where the run allows " + b + " A",
+            "", "",
+            ". The firmware refused a voltage of " + a + " V, where it takes up to " + b + " V",
+            "",
+            ". The firmware did not start the drive, at " + a + " ERPM. It starts below 10 ERPM, with the motor off and no input holding it",
+            ". The firmware did not switch on the bridge, at " + a + " ERPM, as the phase currents read above its idle limit",
+            ". The rotor did not come to rest within 0.75 s after a run: " + a + " ERPM at the end, up to " + b + " ERPM"
+        ][v[0] === -8 || v[0] === -9 ? v[1] : 0] || ""
+    }
 
     // The result item being fetched, see send-item in the script
     property int fetchItem: -1
@@ -2068,7 +2093,7 @@ Item {
                 waitLock = false
                 setStatus("Run " + Math.min(v[0] + 1, v[1]) + " of " + v[1])
             } else if (str.startsWith("err ")) {
-                setStatus(errors[v[0].toString()] || ("Error " + v[0]))
+                setStatus((errors[v[0].toString()] || ("Error " + v[0])) + whyText(v))
                 failed = true
             } else if (str.startsWith("results ")) {
                 // stopRetry runs from Stop until the run ends, and then the results are not fetched

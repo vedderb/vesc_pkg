@@ -36,7 +36,8 @@
 ; drops messages that come faster than it sends. First every bin of every angle and polarity as
 ; (pt k angle-index polarity bin id iq psi-d psi-q n raw-psi-d raw-psi-q), without the values when the bin has no
 ; data, then each angle as (dir k index angle target peak ramp drift-par drift-perp duty motion swing),
-; (info k dt settle-time angles k-motion trace-length order repeats-logged locked), the trace of the first run on
+; (info k dt settle-time angles k-motion trace-length order repeats-logged locked why why-a why-b why-c), the
+; trace of the first run on
 ; the q axis as (tr k time ref i-par i-perp psi-par disp), the polarity difference on the q axis of each repeat as
 ; (rep k position order side psi-d...) and last (end k).
 (defun n-items () {
@@ -93,21 +94,11 @@
 ; current-d at 0 only the q axis is measured. With meas-res above 0 the resistance is measured first, at up to
 ; half of the current, and used in place of the one in the configuration. order is 1 for the triangles positive
 ; first, -1 negative first and 0 alternating between the repeats. With locked at 1 the rotor is aligned once and
-; held until (cont), so that it can be locked there for all repeats.
-(defun run (current current-d angles ramp-ms align repeats meas-res order locked) {
+; held until (cont), so that it can be locked there for all repeats. conf-get has no dead time, so the UI
+; sends it.
+(defun run (current current-d angles ramp-ms align repeats meas-res order locked dead-time-us) {
         (var dirs (if (> current-d 0) angles 1))
         (var total (* repeats dirs))
-        ; HFI would add its pulses to the open loop current, and with the direction inverted the angles
-        ; are mirrored, which turns the flux across the current around. Neither matters at standstill, so
-        ; both are switched off in the active configuration and set back at the end.
-        (var sensor-mode (conf-get 'foc-sensor-mode))
-        (var invert (conf-get 'm-invert-direction))
-        (conf-set 'foc-sensor-mode 0)
-        (conf-set 'm-invert-direction 0)
-        ; The current controller lags with the time constant L / kp. Five of them leave under 1 % of the
-        ; current.
-        (var kp (conf-get 'foc-current-kp))
-        (var settle-ms (if (> kp 0) (* 0.005 (/ (conf-get 'foc-motor-l) kp)) 2.0))
         ; The resistance measurement sets the current without the motor current limit
         (var i-res (if (> align (* 0.5 current)) align (* 0.5 current)))
         (var i-lim (conf-get 'l-current-max))
@@ -115,7 +106,7 @@
         (var ran nil)
         (cond
             ((< res 0) (send-acked (nums-str "err" (list -6))))
-            ((ext-sat-start current current-d dirs ramp-ms align repeats settle-ms res order locked) {
+            ((ext-sat-start current current-d dirs ramp-ms align repeats dead-time-us res order locked) {
                 (sleep 0.05)
                 (var shown -2)
                 (loopwhile (busy) {
@@ -130,18 +121,17 @@
                 })
                 (var state (car (ext-sat-state)))
                 (setq ran t)
-                (if (not (= state 3)) (send-acked (nums-str "err" (list state))))
+                ; With the check that stopped it, see ext-sat-info
+                (if (not (= state 3)) (send-acked (nums-str "err" (cons state (drop (ext-sat-info) 8)))))
             })
             (t (send-acked (nums-str "err" (list (car (ext-sat-state))))))
         )
-        (conf-set 'foc-sensor-mode sensor-mode)
-        (conf-set 'm-invert-direction invert)
         ; With results and their number the UI fetches them, see send-item
         (send-acked (if ran (nums-str "results" (list (n-items))) "done"))
 })
 
-(defun start (current current-d angles ramp-ms align repeats meas-res order locked)
-    (spawn run current current-d angles ramp-ms align repeats meas-res order locked)
+(defun start (current current-d angles ramp-ms align repeats meas-res order locked dead-time-us)
+    (spawn run current current-d angles ramp-ms align repeats meas-res order locked dead-time-us)
 )
 
 (defun stop () (ext-sat-stop))

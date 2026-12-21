@@ -4,6 +4,7 @@
 // bridge. The drive here keeps the currents of each step of a calibration
 // and the input voltage within what that step needs.
 #include "vesc_c_if.h"
+#include "raw_drive.h"
 #include "hfi_calibration.h"
 #include "foc_flux_calibration.h"
 #include "sat_model.h"
@@ -17,33 +18,12 @@ HEADER
 
 enum { OP_LC_HFI = 1, OP_FLUX, OP_SAT };
 enum { STATE_IDLE, STATE_START, STATE_RUNNING, STATE_DONE, STATE_FAILED };
-// Result codes. 0 to 6 are those of hfi_calibrate.
-enum {
-	CODE_CONFIG = 7, // The motor configuration does not allow the calibration
-	CODE_NOT_IDLE,
-	CODE_TIMING,
-	CODE_LIMIT,
-	CODE_FAULT,
-	CODE_TIMEOUT,
-	CODE_NO_FIRMWARE, // The firmware has no raw drive
-	CODE_UI // The UI stopped answering
-};
-// The check that ended a calibration with CODE_LIMIT or CODE_NOT_IDLE, as
-// the code alone cannot tell the user what to change
-enum {
-	WHY_FIRMWARE = 1, // The raw drive of the firmware, with the bus, the largest sum of the phase currents and their RMS
-	WHY_BUS, // The bus and its value at the start
-	WHY_CURRENT, // The current and its limit
-	WHY_DRIVE, // The current asked for and the estimated current
-	WHY_ROOM, // The voltage left for the probe pulses
-	WHY_VOLTAGE, // The voltage asked for and the most that the firmware takes
-	WHY_LOW, // The current and the least that the current sensors resolve
-	WHY_START, // The firmware did not start the drive, with the speed then
-	WHY_FIRST, // The firmware did not switch on the bridge as its idle current was too high, with the speed then
-	WHY_SETTLE, // The rotor did not come to rest after a sequence, with the last and the largest speed
-	WHY_TURNED, // The rotor turned during a ray, with the turn and the most that is corrected, in electrical degrees
-	WHY_SLIPPED // The rotor turned without the torque of the drive, with the turn and the most allowed, in electrical degrees
-};
+
+// Rays of current from the q axis toward negative d: 0, 45 and 90 degrees.
+// The negative polarity mirrors the ray at the d axis.
+#define SAT_RAYS 3
+static const float ray_d[SAT_RAYS] = {0.f, -.70710678f, -1.f};
+static const float ray_q[SAT_RAYS] = {1.f, .70710678f, 0.f};
 
 // The correction of the rotor motion in the saturation model is of first
 // order, and takes only the torque of the drive. Cogging, or a rotor that
@@ -51,11 +31,8 @@ enum {
 #define SAT_MAX_TURN 10.f
 #define SAT_MAX_SLIP 3.f
 
-// The supply may move this far from its value at the start of a test.
 // Parts of the voltage range for the current under load alone, and for
 // that current and the carrier together.
-#define BUS_SAG .89f
-#define BUS_RISE 1.07f
 #define OPEN_BASE(d) ((d)->cfg.low_side ? .40f : .65f)
 #define OPEN_SPAN(d) ((d)->cfg.low_side ? .75f : .95f)
 // The calibration stops when the UI has not been heard for this long
@@ -76,16 +53,20 @@ typedef struct {
 } trace_t;
 
 typedef struct {
+	sat_ray_t ray[SAT_RAYS];
+	// Least squares sums of the scale of the motion, see sat_motion_add
+	float rw, ww;
+} sat_map_t;
+
+typedef struct {
 	// Motor configuration, from the start
-	float f_zv, l, ld_lq_diff, r, pm, kp, ki, mag_vd_max, max_duty, limit, abs_max, dt_us;
+	float f_zv, l, ld_lq_diff, r, pm, kp, ki, mag_vd_max, max_duty, limit, dt_us;
 	int motor_type;
 
 	lib_thread thread;
-	volatile int state, op, code, sequences;
-	volatile bool stop;
-	volatile float ui_seen;
+	volatile int state, op, code;
 
-	foc_raw_info_t info;
+	rd_t rd;
 	hfi_settings_t cfg;
 	hfi_sat_t est;
 	hfi_fixture_t fixture;
@@ -101,17 +82,12 @@ typedef struct {
 	void *pattern;
 	hfi_drive_t command;
 	hfi_vec_t other;
-	uint32_t settle, finish, brake_until, samples_ms;
-	float span, bus, load, drive_current;
+	uint32_t settle, brake_until;
+	float load, drive_current;
 	float vd_int, vq_int;
-	unsigned error;
-	int why;
-	float why_a, why_b, why_c;
-	float sum2;
-	uint32_t sums;
 
 	// Results
-	float peak2, angle, snr, saliency;
+	float angle, snr, saliency;
 	float lq_percent, drop, k_motion;
 	// Each calibration keeps only one of these
 	union {
@@ -119,44 +95,13 @@ typedef struct {
 		struct {
 			sat_map_t map;
 			sat_run_t run;
+			int ray;
 		} sat;
 	};
 } data;
 
 static float min_l(float a, float b) {
 	return a < b ? a : b;
-}
-
-static unsigned raw_code(int c) {
-	switch (c) {
-	case FOC_RAW_DONE: return HFI_CAL_OK;
-	case FOC_RAW_STOPPED: return HFI_CAL_ABORTED;
-	case FOC_RAW_NOT_IDLE: return CODE_NOT_IDLE;
-	case FOC_RAW_TIMING: return CODE_TIMING;
-	case FOC_RAW_LIMIT: return CODE_LIMIT;
-	case FOC_RAW_TIMEOUT: return CODE_TIMEOUT;
-	case FOC_RAW_CONFIG: return CODE_CONFIG;
-	default: return c >= FOC_RAW_USER ? (unsigned)(c - FOC_RAW_USER) : CODE_FAULT;
-	}
-}
-
-static bool ui_alive(const data *d) {
-	return VESC_IF->system_time() - d->ui_seen < UI_TIMEOUT;
-}
-
-static unsigned guard(data *d) {
-	if (d->stop || VESC_IF->should_terminate()) {
-		return HFI_CAL_ABORTED;
-	}
-	if (VESC_IF->mc_get_fault() != FAULT_CODE_NONE) {
-		return CODE_FAULT;
-	}
-	if (!ui_alive(d)) {
-		return CODE_UI;
-	}
-	// The UI is the input of the motor while it runs the calibration
-	VESC_IF->timeout_reset();
-	return HFI_CAL_OK;
 }
 
 static void trace_add(trace_t *t, trace_point_t p) {
@@ -195,29 +140,9 @@ static void trace_close(trace_t *t) {
 	}
 }
 
-static void note(data *d, int why, float a, float b) {
-	d->why = why;
-	d->why_a = a;
-	d->why_b = b;
-}
-
-static unsigned limited(data *d, int why, float a, float b) {
-	note(d, why, a, b);
-	return CODE_LIMIT;
-}
-
-static bool bus_ok(const data *d, float bus) {
-	return bus > BUS_SAG * d->bus && bus < BUS_RISE * d->bus;
-}
-
 static bool set(data *d, hfi_vec_t v, float v_bus) {
 	int flags = d->cfg.low_side && d->op == OP_LC_HFI && d->est.status == HFI_ACQUIRING ? FOC_RAW_EARLY : 0;
-	if (VESC_IF->foc_raw_set(v.x, v.y, flags)) {
-		return true;
-	}
-	// The firmware limits the voltage to the filtered bus
-	limited(d, WHY_VOLTAGE, sqrtf(v.x * v.x + v.y * v.y), d->span * v_bus);
-	return false;
+	return rd_set(&d->rd, v.x, v.y, v_bus, flags);
 }
 
 // The current controller of the firmware, at a duty of at most .08
@@ -248,7 +173,7 @@ static hfi_vec_t open_drive(data *d, float cs, float sn, float ia, float ib, flo
 	float eq = iq - (cs * ib - sn * ia);
 	float vd = d->r * id + gain * cfg->ld * ed;
 	float vq = d->r * iq + gain * cfg->lq * eq;
-	most = min_l(most, OPEN_BASE(d) * d->span * bus);
+	most = min_l(most, OPEN_BASE(d) * d->rd.span * bus);
 	float mag = sqrtf(vd * vd + vq * vq);
 	if (mag > most) {
 		vd *= most / mag;
@@ -266,7 +191,7 @@ static hfi_vec_t open_drive(data *d, float cs, float sn, float ia, float ib, flo
 	return base;
 }
 
-#define FAIL(code) (FOC_RAW_USER + (code))
+#define FAIL(code) RD_FAIL(code)
 
 // In the ADC interrupt, at each V0 and V7 sample
 static int drive(void *arg, const foc_raw_sample_t *x) {
@@ -275,9 +200,6 @@ static int drive(void *arg, const foc_raw_sample_t *x) {
 	const float *sample = x->currents;
 	bool v7 = x->v7;
 	uint32_t ticks = x->tick;
-	if (ticks >= d->finish) {
-		return FAIL(CODE_TIMEOUT);
-	}
 	hfi_drive_t p = ticks >= d->settle ? d->command : (hfi_drive_t){.mode = HFI_FORCE};
 	bool open = p.mode == HFI_OPEN;
 	bool probe = p.mode == HFI_PROBE || open;
@@ -287,40 +209,16 @@ static int drive(void *arg, const foc_raw_sample_t *x) {
 	// with the carrier on top.
 	float limit = (flux || sat ? .96f : probe || p.mode == HFI_END ? .90f : .49f) * cfg->current;
 	if (open) {
-		limit = min_l(1.25f * d->load, .98f * d->abs_max);
+		limit = min_l(1.25f * d->load, .98f * d->rd.abs_max);
 	}
-	float bus = x->bus, v_bus = x->v_bus;
-	// The firmware checks each sample before this one, and when it stops
-	// the drive these are the last bus and the largest sum of the phase
-	// currents that it passed
-	d->why_a = bus;
+	float bus = x->bus, v_bus = x->v_bus, alpha, beta;
 	// The ramps of the saturation model swing the bus most, from 64 to 78 V
 	// of 72 V on 1 mF at 200 A on a QS138 with a supply that does not sink.
 	// It measures with the bus of each sample, and the firmware keeps that
 	// within its input voltage limits.
-	if (!sat && (!bus_ok(d, bus) || !bus_ok(d, v_bus))) {
-		return FAIL(limited(d, WHY_BUS, bus_ok(d, bus) ? v_bus : bus, d->bus));
-	}
-	bool safe = limit < d->abs_max;
-	float alpha = 0.f, beta = 0.f, norm2 = 0.f;
-	if (sample) {
-		alpha = (2.f * sample[0] - sample[1] - sample[2]) * (1.f / 3.f);
-		beta = (sample[1] - sample[2]) * ONE_BY_SQRT3;
-		norm2 = alpha * alpha + beta * beta;
-		if (norm2 > d->peak2) {
-			d->peak2 = norm2;
-		}
-		// The largest sum alone cannot tell an offset from rare spikes, as
-		// the drive stops at the first sum over the limit
-		float sum = fabsf(sample[0] + sample[1] + sample[2]);
-		d->why_b = fmaxf(d->why_b, sum);
-		d->sum2 += sum * sum;
-		d->sums++;
-		safe = safe && norm2 <= limit * limit && fabsf(sample[0]) < limit + 1.f &&
-				fabsf(sample[1]) < limit + 1.f && fabsf(sample[2]) < limit + 1.f;
-	}
-	if (!safe) {
-		return FAIL(limited(d, WHY_CURRENT, sqrtf(norm2), limit));
+	int checked = rd_check(&d->rd, x, limit, !sat, &alpha, &beta);
+	if (checked != FOC_RAW_RUNNING) {
+		return checked;
 	}
 	// A free, light rotor can coast through the next polarity check.
 	// Hold the all-low zero vector briefly. Centered PWM at zero volts
@@ -339,7 +237,7 @@ static int drive(void *arg, const foc_raw_sample_t *x) {
 	if (sat) {
 		if (!v7) {
 			// The firmware limits the voltage to the filtered bus, which the ramps swing
-			d->sat.run.voltage = .94f * d->span * v_bus;
+			d->sat.run.voltage = .94f * d->rd.span * v_bus;
 			sat_result result = sat_step(&d->sat.run, alpha, beta, x->applied[0], x->applied[1],
 					&d->other.x, &d->other.y);
 			if (result != SAT_MEASURING) {
@@ -356,7 +254,7 @@ static int drive(void *arg, const foc_raw_sample_t *x) {
 		if (!v7) {
 			foc_flux_test_t *t = &d->mem.flux;
 			foc_flux_result result = foc_flux_step(t, bus, alpha, beta, x->applied[0], x->applied[1],
-					d->info.phase_volts ? x->measured[0] : 0.f, &d->other.x, &d->other.y);
+					d->rd.info.phase_volts ? x->measured[0] : 0.f, &d->other.x, &d->other.y);
 			if (result != FLUX_MEASURING) {
 				return result == FLUX_COMPLETE ? FOC_RAW_DONE : FAIL(HFI_CAL_WEAK);
 			}
@@ -394,9 +292,9 @@ static int drive(void *arg, const foc_raw_sample_t *x) {
 				id = iq = 0.f;
 			}
 		}
-		if (!(fabsf(phase) < 7.f && fabsf(alpha) < d->abs_max && fabsf(beta) < d->abs_max &&
+		if (!(fabsf(phase) < 7.f && fabsf(alpha) < d->rd.abs_max && fabsf(beta) < d->rd.abs_max &&
 				id * id + iq * iq <= (open ? 1.01f * d->load * d->load : .5f * cfg->current * cfg->current))) {
-			return FAIL(limited(d, WHY_DRIVE, sqrtf(id * id + iq * iq), sqrtf(alpha * alpha + beta * beta)));
+			return FAIL(rd_limited(&d->rd, WHY_DRIVE, sqrtf(id * id + iq * iq), sqrtf(alpha * alpha + beta * beta)));
 		}
 		float sn, cs;
 		utils_fast_sincos_call(phase, &sn, &cs);
@@ -406,11 +304,11 @@ static int drive(void *arg, const foc_raw_sample_t *x) {
 		if (probe) {
 			// Allow for the fast sine/cosine norm and compare rounding.
 			// Under load the shunts need a longer V0 to settle.
-			float room = (open ? OPEN_SPAN(d) : .998f) * d->span * v_bus;
+			float room = (open ? OPEN_SPAN(d) : .998f) * d->rd.span * v_bus;
 			room -= sqrtf(base.x * base.x + base.y * base.y);
 			hfi_sat_pulse_mod(s, cfg, &up, &down, room, 1.f, 1.f, base.x, base.y, cs, sn);
 			if (!hfi_sat_active(s)) {
-				return FAIL(limited(d, WHY_ROOM, room, 0.f));
+				return FAIL(rd_limited(&d->rd, WHY_ROOM, room, 0.f));
 			}
 		}
 		d->other = down;
@@ -421,7 +319,7 @@ static int drive(void *arg, const foc_raw_sample_t *x) {
 		int k = (ticks - d->settle + 1) / 2;
 		d->command = d->step(&d->fixture, d->pattern, k);
 		if (d->command.mode == HFI_END) {
-			d->brake_until = ticks + 110 * d->samples_ms;
+			d->brake_until = ticks + 110 * d->rd.samples_ms;
 		}
 	}
 	return FOC_RAW_RUNNING;
@@ -442,74 +340,9 @@ static bool execute(hfi_fixture_t *fixture, hfi_step_t step, void *pattern) {
 	}
 	d->settle = d->command.mode == HFI_PROBE && d->est.status == HFI_ACQUIRING ? 32 : 0;
 	// Allow a 1.874 s reposition, up to 1024 V0 samples (102.4 ms
-	// at 20 kHz) and the 110 ms brake, including timer rounding.
-	d->finish = (step ? 2150 : 3600) * d->samples_ms;
-	d->error = guard(d);
-	if (d->error) {
-		return false;
-	}
-	// The timeout thread of the firmware clears an app timeout only on its
-	// next pass after the reset in guard, and the raw drive refuses to start
-	// before that. A motor at rest without input has always timed out.
-	for (int i = 0; i < 5 && VESC_IF->timeout_has_timeout(); i++) {
-		VESC_IF->sleep_ms(10);
-	}
-	d->sequences++;
-	// The firmware does not say which of its limits stopped the drive. The
-	// checks of the drive replace this when one of them stops it.
-	limited(d, WHY_FIRMWARE, VESC_IF->mc_get_input_voltage_filtered(), 0.f);
-	d->why_c = d->sum2 = 0.f;
-	d->sums = 0;
-	int code = VESC_IF->foc_raw_start(drive, d, d->drive_current);
-	if (code != FOC_RAW_RUNNING) {
-		d->error = raw_code(code);
-		if (code == FOC_RAW_NOT_IDLE) {
-			note(d, WHY_START, VESC_IF->mc_get_rpm(), 0.f);
-		}
-		return false;
-	}
-	float t0 = VESC_IF->system_time(), most = d->finish / (float)d->samples_ms * .001f + .012f;
-	for (;;) {
-		VESC_IF->sleep_ms(2);
-		code = VESC_IF->foc_raw_state();
-		if (code != FOC_RAW_RUNNING) {
-			d->error = raw_code(code);
-			if (code == FOC_RAW_NOT_IDLE) {
-				note(d, WHY_FIRST, VESC_IF->mc_get_rpm(), 0.f);
-			}
-			break;
-		}
-		unsigned error = guard(d);
-		if (!error && VESC_IF->system_time() - t0 > most) {
-			error = CODE_TIMEOUT;
-		}
-		if (error) {
-			VESC_IF->foc_raw_stop();
-			d->error = error;
-			break;
-		}
-	}
-	d->why_c = d->sums ? sqrtf(d->sum2 / d->sums) : 0.f;
-	// Give the undriven observer time to settle before the next test
-	if (d->op != OP_FLUX && !d->error) {
-		int stable = 0;
-		float rpm = 0.f, fastest = 0.f;
-		for (int i = 0; i < 75 && !d->error; i++) {
-			VESC_IF->sleep_ms(10);
-			d->error = guard(d);
-			rpm = VESC_IF->mc_get_rpm();
-			fastest = fmaxf(fastest, fabsf(rpm));
-			stable = fabsf(rpm) < 10.f ? stable + 1 : 0;
-			if (i >= 15 && stable >= 3) {
-				break;
-			}
-		}
-		if (!d->error && stable < 3) {
-			d->error = CODE_NOT_IDLE;
-			note(d, WHY_SETTLE, rpm, fastest);
-		}
-	}
-	return !d->error;
+	// at 20 kHz) and the 110 ms brake, including timer rounding. The
+	// undriven observer settles before the next test.
+	return rd_execute(&d->rd, drive, d, d->drive_current, (step ? 2150 : 3600) * d->rd.samples_ms, d->op != OP_FLUX);
 }
 
 // The profile keeps tenths of an amp. Use the same division as
@@ -534,29 +367,22 @@ static bool supported(const data *d) {
 }
 
 static unsigned prepare(data *d) {
-	if (!VESC_IF->foc_raw_info || !VESC_IF->foc_raw_start || !VESC_IF->foc_raw_set ||
-			!VESC_IF->foc_raw_state || !VESC_IF->foc_raw_stop) {
-		return CODE_NO_FIRMWARE;
+	unsigned code = rd_prepare(&d->rd, d->f_zv);
+	if (code) {
+		return code;
 	}
-	if (!VESC_IF->foc_raw_info(&d->info) || !supported(d)) {
+	if (!supported(d)) {
 		return CODE_CONFIG;
 	}
-	float bus = VESC_IF->mc_get_input_voltage_filtered();
-	d->bus = bus;
-	// Keep all movement and watchdog durations in milliseconds, to the
-	// nearest kHz.
-	d->samples_ms = (uint32_t)(d->f_zv * .001f + .5f);
-	d->span = d->info.span;
-	d->cfg = (hfi_settings_t){.dt = d->info.dt, .ld = d->info.ld, .lq = d->info.lq, .flux = d->pm,
-			.resistance = d->r, .low_side = !d->info.phase_shunts};
-	if (fabsf((.5f * d->f_zv) * d->cfg.dt - 1.f) > 1e-5f) {
-		return CODE_CONFIG;
-	}
-	float room = d->span * bus;
+	const foc_raw_info_t *info = &d->rd.info;
+	float bus = d->rd.bus;
+	d->cfg = (hfi_settings_t){.dt = info->dt, .ld = info->ld, .lq = info->lq, .flux = d->pm,
+			.resistance = d->r, .low_side = !info->phase_shunts};
+	float room = d->rd.span * bus;
 	bool hfi = d->op == OP_LC_HFI;
 	float current = !hfi ? d->limit : reference_current(hfi_sat_reference(&d->cfg, d->limit, .805f * room));
-	if (!(current >= 32.f * d->info.amps_per_count)) {
-		return limited(d, WHY_LOW, current, 32.f * d->info.amps_per_count);
+	if (!(current >= 32.f * info->amps_per_count)) {
+		return rd_limited(&d->rd, WHY_LOW, current, 32.f * info->amps_per_count);
 	}
 	d->cfg.current = current;
 	d->load = reference_current(d->limit);
@@ -576,8 +402,8 @@ static unsigned prepare(data *d) {
 }
 
 static void run(data *d) {
-	d->error = 0;
-	d->peak2 = d->angle = d->snr = d->saliency = 0.f;
+	d->rd.error = 0;
+	d->rd.peak2 = d->angle = d->snr = d->saliency = 0.f;
 	d->lq_percent = d->drop = d->k_motion = 0.f;
 	memset(&d->found, 0, sizeof(d->found));
 	memset(&d->points, 0, sizeof(d->points));
@@ -587,9 +413,10 @@ static void run(data *d) {
 	}
 	unsigned code = prepare(d);
 	if (!code) {
+		float bus = d->rd.bus, span = d->rd.span;
 		d->fixture = (hfi_fixture_t){.state = &d->est, .cfg = &d->cfg, .execute = execute,
-				.bus = d->bus, .load = d->load, .volts = OPEN_BASE(d) * d->span * d->bus,
-				.carrier = (OPEN_SPAN(d) - OPEN_BASE(d)) * d->span * d->bus, .context = d,
+				.bus = bus, .load = d->load, .volts = OPEN_BASE(d) * span * bus,
+				.carrier = (OPEN_SPAN(d) - OPEN_BASE(d)) * span * bus, .context = d,
 				.scratch = d->mem.scratch, .points = &d->points};
 		if (d->op == OP_LC_HFI) {
 			code = hfi_calibrate(&d->fixture, &d->found);
@@ -598,21 +425,35 @@ static void run(data *d) {
 				code = HFI_CAL_UNSUPPORTED;
 			}
 		} else if (d->op == OP_SAT) {
-			for (int j = 0; j < SAT_RAYS && !code && !d->error; j++) {
-				if (!sat_begin(&d->sat.run, j, d->cfg.dt, d->cfg.current, .94f * d->span * d->bus,
-						d->dt_us * 1e-6f * d->f_zv * (2.f / 3.f) * d->bus, d->cfg.ld, d->cfg.lq, d->pm, d->r)) {
+			sat_map_t *map = &d->sat.map;
+			map->rw = map->ww = 0.f;
+			for (int j = 0; j < SAT_RAYS && !code && !d->rd.error; j++) {
+				float current = d->cfg.current, ud = ray_d[j];
+				d->sat.ray = j;
+				// The d current at most .6 of the current, about what MTPA and
+				// field weakening need, as negative d current works against the
+				// magnets
+				sat_setup_t setup = {.dt = d->cfg.dt, .voltage = .94f * span * bus,
+						.dead = d->dt_us * 1e-6f * d->f_zv * (2.f / 3.f) * bus, .ld = d->cfg.ld, .lq = d->cfg.lq,
+						.pm = d->pm, .r = d->r, .ud = ud, .uq = ray_q[j],
+						.peak = -ud > .1f ? fminf(.85f * current, .6f * current / -ud) : .85f * current,
+						.align = .48f * current, .from = .5f, .order = 1.f, .hold = .5f, .bins = 8, .min_ramp = 8};
+				if (!sat_begin(&d->sat.run, &setup)) {
 					code = CODE_CONFIG;
 				} else if (execute(&d->fixture, NULL, NULL)) {
-					sat_add(&d->sat.run, &d->sat.map);
-					d->k_motion = sat_motion(&d->sat.map);
-					const sat_ray_t *t = &d->sat.map.ray[j];
+					const sat_ray_t *t = &map->ray[j];
+					sat_add(&d->sat.run, &map->ray[j]);
+					if (j == 0) {
+						sat_motion_add(t, &map->rw, &map->ww);
+					}
+					d->k_motion = map->ww > 0.f ? map->rw / map->ww : 0.f;
 					float turn = RAD2DEG_f(fabsf(d->k_motion * d->sat.run.disp_max) / d->pm);
 					float slip = RAD2DEG_f(fabsf(utils_fast_atan2_call(t->psi_q, d->pm + t->psi_d) -
 							d->k_motion * t->disp / d->pm));
 					if (turn > SAT_MAX_TURN) {
-						code = limited(d, WHY_TURNED, turn, SAT_MAX_TURN);
+						code = rd_limited(&d->rd, WHY_TURNED, turn, SAT_MAX_TURN);
 					} else if (slip > SAT_MAX_SLIP) {
-						code = limited(d, WHY_SLIPPED, slip, SAT_MAX_SLIP);
+						code = rd_limited(&d->rd, WHY_SLIPPED, slip, SAT_MAX_SLIP);
 					}
 				}
 			}
@@ -623,10 +464,10 @@ static void run(data *d) {
 			trace_close(&d->trace[0]);
 			trace_close(&d->trace[1]);
 		}
-		if (d->error) {
-			code = d->error;
+		if (d->rd.error) {
+			code = d->rd.error;
 		} else if (!code) {
-			code = guard(d);
+			code = rd_guard(&d->rd);
 		}
 	}
 	d->code = code;
@@ -696,12 +537,13 @@ static lbm_value ext_start(lbm_value *args, lbm_uint argn) {
 	float high = v[11] * v[12], low = -v[13] * v[14];
 	float drive = high > 0.f && v[15] > 0.f ? min_l(v[15], high) : 0.f;
 	d->limit = low > 0.f ? min_l(drive, low) : 0.f;
-	d->abs_max = v[15];
+	d->rd.abs_max = v[15];
 	d->dt_us = v[16];
-	d->stop = false;
+	d->rd.stop = false;
 	d->code = 0;
-	d->sequences = 0;
-	d->ui_seen = VESC_IF->system_time();
+	d->rd.sequences = 0;
+	d->rd.ui_timeout = UI_TIMEOUT;
+	d->rd.ui_seen = VESC_IF->system_time();
 	d->state = STATE_START;
 	return VESC_IF->lbm_enc_sym_true;
 }
@@ -710,7 +552,7 @@ static lbm_value ext_stop(lbm_value *args, lbm_uint argn) {
 	(void)args;
 	(void)argn;
 	data *d = (data *)ARG;
-	d->stop = true;
+	d->rd.stop = true;
 	return VESC_IF->lbm_enc_sym_true;
 }
 
@@ -719,7 +561,7 @@ static lbm_value ext_alive(lbm_value *args, lbm_uint argn) {
 	(void)args;
 	(void)argn;
 	data *d = (data *)ARG;
-	d->ui_seen = VESC_IF->system_time();
+	d->rd.ui_seen = VESC_IF->system_time();
 	return VESC_IF->lbm_enc_sym_true;
 }
 
@@ -730,7 +572,7 @@ static lbm_value ext_state(lbm_value *args, lbm_uint argn) {
 	(void)args;
 	(void)argn;
 	data *d = (data *)ARG;
-	float progress = d->op == OP_FLUX ? d->mem.flux.stage : d->op == OP_SAT ? d->sat.run.ray : d->sequences;
+	float progress = d->op == OP_FLUX ? d->mem.flux.stage : d->op == OP_SAT ? d->sat.ray : d->rd.sequences;
 	const float v[] = {d->state, d->code, d->op, progress};
 	return float_list(v, 4);
 }
@@ -755,14 +597,15 @@ static lbm_value ext_result(lbm_value *args, lbm_uint argn) {
 	if (busy(d) || !d->op) {
 		return VESC_IF->lbm_enc_sym_nil;
 	}
-	float peak = sqrtf(d->peak2);
+	const rd_t *rd = &d->rd;
+	float peak = sqrtf(rd->peak2);
 	if (d->op == OP_LC_HFI) {
 		const hfi_cal_t *c = &d->found;
 		const float v[] = {d->op, d->code, c->invert, 100.f * c->bias, 100.f * c->floor, c->load,
 				d->cfg.current, 100.f * c->cross[0], 100.f * c->cross[1], 100.f * c->slot,
 				RAD2DEG_f(d->angle), peak, d->snr, d->saliency, hfi_sat_span(c->bias, c->floor),
-				d->points.count, d->cfg.ld, d->cfg.lq, d->bus, d->why, d->why_a, d->why_b,
-				d->why_c};
+				d->points.count, d->cfg.ld, d->cfg.lq, rd->bus, rd->why, rd->why_a, rd->why_b,
+				rd->why_c};
 		return float_list(v, sizeof(v) / sizeof(v[0]));
 	}
 	if (d->op == OP_SAT) {
@@ -773,13 +616,13 @@ static lbm_value ext_result(lbm_value *args, lbm_uint argn) {
 		}
 		const float v[] = {d->op, d->code, d->cfg.current, d->sat.run.align, d->k_motion, RAD2DEG_f(most),
 				r[0].peak, r[1].peak, r[2].peak, r[0].ramp_ms, r[1].ramp_ms, r[2].ramp_ms, d->cfg.ld, d->cfg.lq,
-				d->bus, d->why, d->why_a, d->why_b, d->why_c};
+				rd->bus, rd->why, rd->why_a, rd->why_b, rd->why_c};
 		return float_list(v, sizeof(v) / sizeof(v[0]));
 	}
 	const foc_flux_test_t *t = &d->mem.flux;
 	const float v[] = {d->op, d->code, d->lq_percent, d->drop, t->dead_us, t->resistance, t->probe > 0.f,
-			t->current, peak, d->pm, t->secant[0], t->secant[1], t->motion, d->cfg.ld, d->cfg.lq, d->bus,
-			d->why, d->why_a, d->why_b, d->why_c, t->r_phases};
+			t->current, peak, d->pm, t->secant[0], t->secant[1], t->motion, d->cfg.ld, d->cfg.lq, rd->bus,
+			rd->why, rd->why_a, rd->why_b, rd->why_c, t->r_phases};
 	return float_list(v, sizeof(v) / sizeof(v[0]));
 }
 
@@ -808,7 +651,7 @@ static lbm_value ext_point(lbm_value *args, lbm_uint argn) {
 		for (int j = 0; j < SAT_RAYS; j++) {
 			for (int n = 0; n < 2 * SAT_BINS; n++) {
 				float v[5] = {j};
-				if (sat_point(&d->sat.map, j, n / SAT_BINS, n % SAT_BINS, d->pm, d->k_motion, v + 1) && k-- == 0) {
+				if (sat_point(&d->sat.map.ray[j], n / SAT_BINS, n % SAT_BINS, d->pm, d->k_motion, v + 1) && k-- == 0) {
 					return float_list(v, 5);
 				}
 			}
@@ -829,7 +672,7 @@ static lbm_value ext_point(lbm_value *args, lbm_uint argn) {
 
 static void stop(void *arg) {
 	data *d = arg;
-	d->stop = true;
+	d->rd.stop = true;
 	VESC_IF->request_terminate(d->thread);
 	VESC_IF->free(d);
 }
