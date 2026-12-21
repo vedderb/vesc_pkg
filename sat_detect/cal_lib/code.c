@@ -11,7 +11,8 @@
 
 HEADER
 
-#define MOTOR_TYPE_FOC 2
+// The firmware runs any motor type but DC as FOC, and FOC is 0 since firmware 8.00
+#define MOTOR_TYPE_DC 1
 
 enum { OP_LC_HFI = 1, OP_FLUX };
 enum { STATE_IDLE, STATE_START, STATE_RUNNING, STATE_DONE, STATE_FAILED };
@@ -418,7 +419,7 @@ static float reference_current(float amps) {
 static bool supported(const data *d) {
 	float ld = d->l - .5f * d->ld_lq_diff;
 	float dt = 2.f / d->f_zv;
-	return d->motor_type == MOTOR_TYPE_FOC && d->f_zv >= 20000.f && d->f_zv <= 40000.f &&
+	return d->motor_type != MOTOR_TYPE_DC && d->f_zv >= 20000.f && d->f_zv <= 40000.f &&
 			d->ld_lq_diff >= -.00995f * d->l && ld > 0.f && d->r > 0.f && d->pm > 0.f &&
 			d->kp > 0.f && d->kp * dt < .55f * ld && d->ki > 0.f && d->ki * dt * dt < .10f * ld &&
 			d->mag_vd_max > 0.f && d->max_duty > 0.f && d->dt_us >= 0.f;
