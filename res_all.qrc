@@ -37,6 +37,7 @@
         <file>mtpa_sweep/mtpa_sweep.vescpkg</file>
         <file>standstill_sat/standstill_sat.vescpkg</file>
         <file>sat_detect/sat_detect.vescpkg</file>
+        <file>sampled_data/sampled_data.vescpkg</file>
         <file>dash_esc/dash_esc.vescpkg</file>
         <file>vesc_scooter_support/vesc_scooter_support.vescpkg</file>
         <file>lib_esp_led_strip/esp_led_strip.vescpkg</file>
