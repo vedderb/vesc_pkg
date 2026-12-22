@@ -35,6 +35,12 @@ static const float ray_q[SAT_RAYS] = {1.f, .70710678f, 0.f};
 // that current and the carrier together.
 #define OPEN_BASE(d) ((d)->cfg.low_side ? .40f : .65f)
 #define OPEN_SPAN(d) ((d)->cfg.low_side ? .75f : .95f)
+// When the open drive hits its current limit, the measurement runs again with a drive that
+// learns how much inductance the iron has lost, from steps of the current over this part of
+// the load, within these bounds
+#define OPEN_STEP .05f
+#define OPEN_SLEW_MIN .25f
+#define OPEN_SLEW_MAX 32.f
 // The calibration stops when the UI has not been heard for this long
 #define UI_TIMEOUT 1.f
 // Samples of each ramp of q current in the trace of the flux test
@@ -85,6 +91,10 @@ typedef struct {
 	uint32_t settle, brake_until;
 	float load, drive_current;
 	float vd_int, vq_int;
+	hfi_vec_t open_i, open_v[2];
+	float open_slew, open_slew_d;
+	int open_n;
+	bool adapt, open_tripped;
 
 	// Results
 	float angle, snr, saliency;
@@ -102,6 +112,14 @@ typedef struct {
 
 static float min_l(float a, float b) {
 	return a < b ? a : b;
+}
+
+static float max_l(float a, float b) {
+	return a > b ? a : b;
+}
+
+static float clip(float x, float lo, float hi) {
+	return x < lo ? lo : x > hi ? hi : x;
 }
 
 static void trace_add(trace_t *t, trace_point_t p) {
@@ -168,18 +186,60 @@ static hfi_vec_t current_loop(data *d, float cs, float sn, float ia, float ib, f
 // within a few periods, so that a free rotor has no time to follow it.
 static hfi_vec_t open_drive(data *d, float cs, float sn, float ia, float ib, float id, float iq, float most, float bus) {
 	const hfi_settings_t *cfg = &d->cfg;
-	float gain = .25f / cfg->dt;
-	float ed = id - (cs * ia + sn * ib);
-	float eq = iq - (cs * ib - sn * ia);
-	float vd = d->r * id + gain * cfg->ld * ed;
-	float vq = d->r * iq + gain * cfg->lq * eq;
+	float md = cs * ia + sn * ib, mq = cs * ib - sn * ia;
+	float slew = 1.f, slew_d = 1.f;
+	if (d->adapt) {
+		// Under load the iron can lose most of its inductance, and a gain set
+		// for the motor at rest then rings. Each half of a period has one of
+		// the last two voltages, so compare the step of the current with what
+		// they give, on each axis.
+		if (d->open_n >= 2) {
+			float va = .5f * (d->open_v[0].x + d->open_v[1].x) - d->r * d->open_i.x;
+			float vb = .5f * (d->open_v[0].y + d->open_v[1].y) - d->r * d->open_i.y;
+			float ud = cs * va + sn * vb, uq = cs * vb - sn * va;
+			float dd = md - (cs * d->open_i.x + sn * d->open_i.y);
+			float dq = mq - (cs * d->open_i.y - sn * d->open_i.x);
+			if (ud * ud > .0625f * most * most && fabsf(dd) > OPEN_STEP * d->load) {
+				float k = clip(dd / (cfg->dt * ud / cfg->ld), OPEN_SLEW_MIN, OPEN_SLEW_MAX);
+				d->open_slew_d += .5f * (k - d->open_slew_d);
+			}
+			if (uq * uq > .0625f * most * most && fabsf(dq) > OPEN_STEP * d->load) {
+				float k = clip(dq / (cfg->dt * uq / cfg->lq), OPEN_SLEW_MIN, OPEN_SLEW_MAX);
+				d->open_slew += .5f * (k - d->open_slew);
+			}
+		}
+		d->open_i = (hfi_vec_t){ia, ib};
+		slew = max_l(d->open_slew, 1.f);
+		slew_d = max_l(d->open_slew_d, 1.f);
+		// The last voltage still has half a period to run before this one starts
+		if (d->open_n >= 1) {
+			float va = d->open_v[0].x - d->r * ia, vb = d->open_v[0].y - d->r * ib;
+			float k = .5f * cfg->dt;
+			md += k * slew_d * (cs * va + sn * vb) / cfg->ld;
+			mq += k * slew * (cs * vb - sn * va) / cfg->lq;
+		}
+	}
+	float gain = .25f / (cfg->dt * slew);
+	float vd = d->r * id + gain * (slew / slew_d) * cfg->ld * (id - md);
+	float vq = d->r * iq + gain * cfg->lq * (iq - mq);
 	most = min_l(most, OPEN_BASE(d) * d->rd.span * bus);
-	float mag = sqrtf(vd * vd + vq * vq);
-	if (mag > most) {
-		vd *= most / mag;
-		vq *= most / mag;
+	if (d->adapt) {
+		// The d current is held first, so that the q voltage cannot push
+		// the current past its point across the pole
+		vd = clip(vd, -most, most);
+		float left = sqrtf(most * most - vd * vd);
+		vq = clip(vq, -left, left);
+	} else {
+		float mag = sqrtf(vd * vd + vq * vq);
+		if (mag > most) {
+			vd *= most / mag;
+			vq *= most / mag;
+		}
 	}
 	hfi_vec_t base = {cs * vd - sn * vq, sn * vd + cs * vq};
+	d->open_v[1] = d->open_v[0];
+	d->open_v[0] = base;
+	d->open_n++;
 	// The dead time takes a voltage from each phase, against its current.
 	// Without it a current that reverses stops short of where it was sent.
 	// The signs of the current that was asked for do not turn with the carrier.
@@ -218,6 +278,7 @@ static int drive(void *arg, const foc_raw_sample_t *x) {
 	// within its input voltage limits.
 	int checked = rd_check(&d->rd, x, limit, !sat, &alpha, &beta);
 	if (checked != FOC_RAW_RUNNING) {
+		d->open_tripped = open && d->rd.why == WHY_CURRENT;
 		return checked;
 	}
 	// A free, light rotor can coast through the next polarity check.
@@ -331,6 +392,8 @@ static bool execute(hfi_fixture_t *fixture, hfi_step_t step, void *pattern) {
 	data *d = fixture->context;
 	d->other = (hfi_vec_t){0};
 	d->vd_int = d->vq_int = 0.f;
+	d->open_n = 0;
+	d->open_slew = d->open_slew_d = 1.f;
 	d->step = step;
 	d->pattern = pattern;
 	// The flux and saturation measurements have no sequence and pace themselves
@@ -401,6 +464,29 @@ static unsigned prepare(data *d) {
 	return hfi_sat_valid(&d->cfg, (hfi_cal_t){0}) ? HFI_CAL_OK : CODE_CONFIG;
 }
 
+// Iron that saturates hard can take the open drive past its limit. The drive
+// stopped halfway through a reversal: let the rotor come to rest and measure
+// again with the drive that follows the inductance that is left.
+static unsigned again(data *d) {
+	int stable = 0;
+	for (int i = 0; i < 500 && stable < 3 && !rd_guard(&d->rd); i++) {
+		VESC_IF->sleep_ms(10);
+		stable = i >= 15 && fabsf(VESC_IF->mc_get_rpm()) < 10.f ? stable + 1 : 0;
+	}
+	if (stable < 3) {
+		return d->rd.error;
+	}
+	d->rd.error = 0;
+	memset(&d->found, 0, sizeof(d->found));
+	memset(&d->points, 0, sizeof(d->points));
+	unsigned code = prepare(d);
+	if (code) {
+		return code;
+	}
+	d->adapt = true;
+	return hfi_calibrate(&d->fixture, &d->found);
+}
+
 static void run(data *d) {
 	d->rd.error = 0;
 	d->rd.peak2 = d->angle = d->snr = d->saliency = 0.f;
@@ -419,7 +505,11 @@ static void run(data *d) {
 				.carrier = (OPEN_SPAN(d) - OPEN_BASE(d)) * span * bus, .context = d,
 				.scratch = d->mem.scratch, .points = &d->points};
 		if (d->op == OP_LC_HFI) {
+			d->adapt = d->open_tripped = false;
 			code = hfi_calibrate(&d->fixture, &d->found);
+			if (d->rd.error && d->rd.why == WHY_CURRENT && d->open_tripped) {
+				code = again(d);
+			}
 			d->angle = d->est.angle;
 			if (!code && !hfi_sat_valid(&d->cfg, d->found)) {
 				code = HFI_CAL_UNSUPPORTED;
