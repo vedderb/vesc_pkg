@@ -269,7 +269,10 @@ Each sample goes into one of 16 bins of the current, by polarity and by rising o
 
 #### Cross Current
 
-The current controller does not keep the current exactly on the angle. The current across it is real and moves the flux like any other, so each point has the measured current vector. The map moves the flux of each point back to the angle of its ray, along the slope of the flux between the neighbouring angles at the same current. In the fit the points of the q axis count as id <= 0 also where the cross current puts them at a little positive id.
+The current controller does not keep the current exactly on the angle, and the turn of the rotor turns the current in the frame of the rotor. The current across it is real and moves the flux like any other, so each point has the measured current vector. The map moves the flux of each point back to the angle of its ray, along the slope of the flux between the neighbouring rays at the same current.
+
+* The slope is over the angles that the neighbours were measured at, as they are turned too. On a rotor that turned 26 to 36° electrical the points were up to 17° from their ray at the top, and the spacing of the rays gave half the move there.
+* A neighbour that stops at a lower current, as at the voltage limit, is extended from its last two bins. Without that the top bins kept the flux of the angle they were measured at, and the MTPA angle rose by 3° at the top of the map. In the fit the points of the q axis count as id <= 0 also where the cross current puts them at a little positive id.
 
 #### Motion Correction
 

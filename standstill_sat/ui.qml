@@ -475,7 +475,11 @@ Item {
      * d axis flux, and on the q axis both polarities are averaged. Bins with fewer than minRuns runs are left
      * out, but never more runs are asked for than the run had repeats. The cross current turns each point from
      * the angle of its ray, so its flux is moved back to that angle along the slope of the flux between the
-     * neighbouring rays at the same current.
+     * neighbouring rays at the same current. The slope is over the angles that the neighbours were measured at,
+     * as the cross current turns them too, by up to 17 degrees on a rotor that turned 36 degrees, where the
+     * spacing of their rays gave half the move. A neighbour that stops at a lower current is extended, as
+     * otherwise the top bins kept the flux of the angle they were measured at and moved the MTPA angle at the
+     * top of the map by 3 degrees.
      */
     function buildRays(minRuns) {
         var nMin = Math.min(minRuns || 1, points.reduce(function(s, p) { return Math.max(s, p.n) }, 1))
@@ -518,12 +522,25 @@ Item {
                 return
             }
             ray.pts = ray.pts.map(function(p) {
-                var pl = rayAt(lo, p.r), ph = rayAt(hi, p.r)
-                var f = (p.a - ray.angle) / (hi.angle - lo.angle)
-                return pl && ph ? {r: p.r, psiD: p.psiD - f * (ph[0] - pl[0]), psiQ: p.psiQ - f * (ph[1] - pl[1])} : p
+                var pl = measuredAt(lo, p.r), ph = measuredAt(hi, p.r)
+                var f = (p.a - ray.angle) / (ph.a - pl.a)
+                // Neighbours that the cross current turned past each other give no slope
+                return ph.a > pl.a ? {r: p.r, psiD: p.psiD - f * (ph.psiD - pl.psiD), psiQ: p.psiQ - f * (ph.psiQ - pl.psiQ)} : p
             })
         })
         return rays
+    }
+
+    // The flux and the measured angle of a ray of buildRays before the cross current correction, at current r,
+    // linear between the bins and beyond the last one
+    function measuredAt(ray, r) {
+        var pts = ray.pts, k = 1
+        while (k < pts.length - 1 && r > pts[k].r) {
+            k++
+        }
+        var p0 = pts[k - 1], p1 = pts[k]
+        var f = p1.r > p0.r ? (r - p0.r) / (p1.r - p0.r) : 1
+        return {psiD: p0.psiD + f * (p1.psiD - p0.psiD), psiQ: p0.psiQ + f * (p1.psiQ - p0.psiQ), a: p0.a + f * (p1.a - p0.a)}
     }
 
     // [psi-d, psi-q] on a ray at current r, linear between the bins, or null beyond the measured current
