@@ -20,10 +20,10 @@ Item {
     readonly property var pointCounts: [250, 500, 1000]
     // The channels in groups, each group in a pane of its own
     readonly property var groupNames: [qsTr("Current"), qsTr("Voltage"), qsTr("ADC")]
-    readonly property var groupChannels: [[0, 1, 2], [3, 4, 5], [6, 7, 8, 9, 10]]
-    readonly property var groupMasks: [0x7, 0x38, 0x7C0]
-    readonly property var channelNames: ["A", "B", "C", "A", "B", "C", "1", "2", "3", qsTr("Sin"), qsTr("Cos")]
-    // As the phases of the Sampled Data page, then for sin and cos
+    readonly property var groupChannels: [[0, 1, 2], [3, 4, 5, 6], [7, 8, 9, 10, 11]]
+    readonly property var groupMasks: [0x7, 0x78, 0xF80]
+    readonly property var channelNames: ["A", "B", "C", "A", "B", "C", qsTr("In"), "1", "2", "3", qsTr("Sin"), qsTr("Cos")]
+    // As the phases of the Sampled Data page, then for the input voltage, sin and cos
     readonly property var colors: ["plot_graph3", "plot_graph4", "plot_graph5", "plot_graph6", "plot_graph7"]
         .map(c => Utility.getAppHexColor(c))
     // The position, then the channels of the ADC
@@ -105,7 +105,7 @@ Item {
         dv.setUint8(15, settings.pre)
         dv.setUint16(16, settings.mask)
         dv.setUint8(18, (settings.neutral ? 1 : 0) | (settings.raw ? 2 : 0) | (scope.falling ? 4 : 0))
-        dv.setUint8(19, scope.trigSrc ? 5 + scope.trigSrc : 255)
+        dv.setUint8(19, scope.trigSrc ? 6 + scope.trigSrc : 255)
         mCommands.sendCustomAppData(b)
         watchdog.restart()
     }
@@ -156,7 +156,7 @@ Item {
                  f: dv.getFloat32(11), frac: dv.getFloat32(15),
                  scale: [dv.getFloat32(19), dv.getFloat32(23), dv.getFloat32(27)],
                  erpm: dv.getFloat32(31), ch: [], got: 0, t0: Date.now()}
-        for (var c = 0; c < 11; c++) {
+        for (var c = 0; c < channelNames.length; c++) {
             p.ch.push(p.mask & (1 << c) ? new Float32Array(p.n) : null)
         }
         pending = p
@@ -170,7 +170,7 @@ Item {
             return
         }
         for (var i = 6; i < dv.byteLength && p.got < p.n; p.got++) {
-            for (var c = 0; c < 11; c++) {
+            for (var c = 0; c < channelNames.length; c++) {
                 if (p.ch[c]) {
                     p.ch[c][p.got] = dv.getInt16(i) * p.scale[groupOf(c)]
                     i += 2
@@ -224,15 +224,16 @@ Item {
     }
 
     function groupOf(c) {
-        return c < 3 ? 0 : c < 6 ? 1 : 2
+        return c < 3 ? 0 : c < 7 ? 1 : 2
     }
 
+    // As the chips of the group
     function colorOf(c) {
-        return colors[c < 6 ? c % 3 : c - 6]
+        return colors[groupChannels[groupOf(c)].indexOf(c)]
     }
 
     function nameOf(c) {
-        return c < 6 ? groupNames[groupOf(c)] + " " + channelNames[c] : c < 9 ? "ADC " + channelNames[c] : channelNames[c]
+        return c < 7 ? groupNames[groupOf(c)] + " " + channelNames[c] : c < 10 ? "ADC " + channelNames[c] : channelNames[c]
     }
 
     // A trigger setting goes with the next request, and at once while the lib waits for the trigger, which can be
@@ -314,7 +315,7 @@ Item {
     function sampleText(f, hit) {
         var t = "<font color=\"" + muted + "\">" + time((hit.k + f.frac - f.pre) / f.f) + " · " +
                 qsTr("sample %1").arg(hit.k) + "</font>"
-        for (var c = 0; c < 11; c++) {
+        for (var c = 0; c < channelNames.length; c++) {
             if (f.ch[c]) {
                 var v = nameOf(c) + ": " + String(+f.ch[c][hit.k].toPrecision(4)) + unit(groupOf(c), f)
                 t += "<br><font color=\"" + colorOf(c) + "\">" + (c === hit.c ? "<b>" + v + "</b>" : v) + "</font>"
@@ -822,8 +823,8 @@ Item {
                 SectionHeader { Layout.topMargin: 0; text: qsTr("Channels") }
 
                 PhaseChips { text: qsTr("Current"); shift: 0 }
-                PhaseChips { text: qsTr("Voltage"); shift: 3 }
-                PhaseChips { text: qsTr("ADC"); shift: 6; count: 5 }
+                PhaseChips { text: qsTr("Voltage"); shift: 3; count: 4 }
+                PhaseChips { text: qsTr("ADC"); shift: 7; count: 5 }
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -938,8 +939,8 @@ Item {
                     onActivated: function(index) {
                         scope.trigSrc = index
                         // The level shows on the plot of the channel
-                        if (index > 0 && !(settings.mask & 1 << (5 + index))) {
-                            settings.mask |= 1 << (5 + index)
+                        if (index > 0 && !(settings.mask & 1 << (6 + index))) {
+                            settings.mask |= 1 << (6 + index)
                             scope.changed()
                         } else {
                             scope.retrigger()

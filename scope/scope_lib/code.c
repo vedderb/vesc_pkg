@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Oscilloscope of the phase currents and voltages, of ADC 1 to 3 and of the sin/cos encoder. The samples are taken in
+// Oscilloscope of the phase currents and voltages, of the input voltage, of ADC 1 to 3 and of the sin/cos encoder. The samples are taken in
 // the PWM callback and sent to the UI of the package as custom app data, one frame for each request, so that the UI
 // sets the pace.
 #include "vesc_c_if.h"
@@ -9,11 +9,11 @@ HEADER
 #define LEN_MAX		1000
 // Leaves room for the framing of CAN forwarding and BLE
 #define PKT_MAX		400
-// Ia, Ib, Ic, Va, Vb, Vc, ADC 1, ADC 2, ADC 3, sin and cos, in groups with a scale each: the currents, the
+// Ia, Ib, Ic, Va, Vb, Vc, Vin, ADC 1, ADC 2, ADC 3, sin and cos, in groups with a scale each: the currents, the
 // voltages and the ADC
-#define CH_NUM		11
+#define CH_NUM		12
 #define GRP_NUM		3
-#define CH_ADC		6
+#define CH_ADC		7
 // The trigger source that is not a channel
 #define SRC_POS		CH_NUM
 // Against the noise of the ADC, so that the trigger takes the edge and not the noise around the level
@@ -76,23 +76,26 @@ static void pwm_cb(void) {
 			v[i] -= mean;
 		}
 	}
-	// The ADC is read for the channels shown and for the trigger, as each read is a call into the firmware. Written
-	// out, as at -Os a loop over them adds half the time of the call to each.
+	// The input voltage and the ADC are read for the channels shown and for the trigger, as each read is a call into
+	// the firmware. Written out, as at -Os a loop over them adds half the time of the call to each.
 	const int reads = d->mask | 1 << d->src;
 	if (reads & (1 << 6)) {
-		v[6] = VESC_IF->io_read_analog(VESC_PIN_ADC1);
+		v[6] = VESC_IF->mc_get_input_voltage();
 	}
 	if (reads & (1 << 7)) {
-		v[7] = VESC_IF->io_read_analog(VESC_PIN_ADC2);
+		v[7] = VESC_IF->io_read_analog(VESC_PIN_ADC1);
 	}
 	if (reads & (1 << 8)) {
-		v[8] = VESC_IF->io_read_analog(VESC_PIN_ADC3);
+		v[8] = VESC_IF->io_read_analog(VESC_PIN_ADC2);
 	}
 	if (reads & (1 << 9)) {
-		v[9] = VESC_IF->io_read_analog(VESC_PIN_ENC_SIN);
+		v[9] = VESC_IF->io_read_analog(VESC_PIN_ADC3);
 	}
 	if (reads & (1 << 10)) {
-		v[10] = VESC_IF->io_read_analog(VESC_PIN_ENC_COS);
+		v[10] = VESC_IF->io_read_analog(VESC_PIN_ENC_SIN);
+	}
+	if (reads & (1 << 11)) {
+		v[11] = VESC_IF->io_read_analog(VESC_PIN_ENC_COS);
 	}
 
 	// Tested at the end, as -Os tests a for loop at the start and branches back, which doubles its cost
@@ -377,7 +380,7 @@ static void stop(void *arg) {
 INIT_FUN(lib_info *info) {
 	INIT_START
 
-	if (!VESC_IF->mc_get_phase_currents) {
+	if (!VESC_IF->mc_get_input_voltage) {
 		VESC_IF->printf("Oscilloscope: the firmware is too old");
 		return false;
 	}
