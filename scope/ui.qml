@@ -15,11 +15,24 @@ Item {
     property Commands mCommands: VescIf.commands()
     readonly property bool landscape: width > height
     readonly property var timeDivs: [0.2e-3, 0.5e-3, 1e-3, 2e-3, 5e-3, 10e-3, 20e-3, 50e-3, 100e-3, 200e-3]
+    // The fixed scales of the ADC after auto, as the auto scale magnifies the noise of an input at rest
+    readonly property var adcDivs: [0.1, 0.2, 0.5, 1]
     readonly property var pointCounts: [250, 500, 1000]
-    // As the phases of the Sampled Data page
-    readonly property var colors: ["plot_graph3", "plot_graph4", "plot_graph5"].map(c => Utility.getAppHexColor(c))
+    // The channels in groups, each group in a pane of its own
+    readonly property var groupNames: [qsTr("Current"), qsTr("Voltage"), qsTr("ADC")]
+    readonly property var groupChannels: [[0, 1, 2], [3, 4, 5], [6, 7, 8, 9, 10]]
+    readonly property var groupMasks: [0x7, 0x38, 0x7C0]
+    readonly property var channelNames: ["A", "B", "C", "A", "B", "C", "1", "2", "3", qsTr("Sin"), qsTr("Cos")]
+    // As the phases of the Sampled Data page, then for sin and cos
+    readonly property var colors: ["plot_graph3", "plot_graph4", "plot_graph5", "plot_graph6", "plot_graph7"]
+        .map(c => Utility.getAppHexColor(c))
+    // The position, then the channels of the ADC
+    readonly property var trigSources: [qsTr("Position"), "ADC 1", "ADC 2", "ADC 3", qsTr("Sin"), qsTr("Cos")]
     readonly property color ink: Utility.getAppHexColor("titleText")
     readonly property color muted: Utility.getAppHexColor("mutedText")
+    readonly property color normal: Utility.getAppHexColor("normalText")
+    readonly property color card: Utility.getAppHexColor("cardBackground")
+    readonly property color cardEdge: Utility.getAppHexColor("lineStrong")
 
     property bool running: false
     property bool single: false
@@ -31,8 +44,28 @@ Item {
     property real fps: 0
     property real lastFrameAt: 0
     // Units per division of the currents and the voltages, which shrink only after a few smaller frames
-    property var div: [1, 1]
-    property var shrinks: [0, 0]
+    property var div: [1, 1, 1]
+    property var shrinks: [0, 0, 0]
+    // The sample that the pointer is at, with the position of the pointer
+    property var hit: null
+
+    // A pair of time cursors as fractions of the width, and a pair of value cursors as fractions of the
+    // height of the pane of their group, when they are added
+    property var tCur: []
+    property var vCur: null
+
+    // Not saved, so that the scope opens on the position, as on a level that the signal does not reach a
+    // Normal trigger shows nothing
+    property int trigSrc: 0
+    property bool falling: false
+
+    // The line of the trigger level, shown while the level changes and faded out after
+    property real levelLine: 0
+
+    onHitChanged: plot.requestPaint()
+    onLevelLineChanged: plot.requestPaint()
+    onTCurChanged: plot.requestPaint()
+    onVCurChanged: plot.requestPaint()
 
     Core.Settings {
         id: settings
@@ -46,7 +79,11 @@ Item {
         property int mask: 0x3F
         property bool neutral: true
         property bool raw: false
-        property int linkUse: 100
+        property int linkUse: 80
+        property bool dots: false
+        property real level: 1.65
+        // 0.5 V/div, which shows the range of the ADC
+        property int adcScale: 3
     }
 
     Component.onDestruction: if (running) stop()
@@ -56,7 +93,7 @@ Item {
         seq = (seq + 1) & 0xFFFF
         pending = null
         pause.stop()
-        var b = new ArrayBuffer(18)
+        var b = new ArrayBuffer(20)
         var dv = new DataView(b)
         dv.setUint8(0, 0x4F) // O
         dv.setUint8(1, 0x52) // R
@@ -64,10 +101,11 @@ Item {
         dv.setUint16(4, pointCounts[settings.points])
         dv.setFloat32(6, timeDivs[settings.timeDiv] * 10)
         dv.setUint8(10, settings.mode)
-        dv.setFloat32(11, settings.angle)
+        dv.setFloat32(11, scope.trigSrc ? settings.level : settings.angle)
         dv.setUint8(15, settings.pre)
-        dv.setUint8(16, settings.mask)
-        dv.setUint8(17, (settings.neutral ? 1 : 0) | (settings.raw ? 2 : 0))
+        dv.setUint16(16, settings.mask)
+        dv.setUint8(18, (settings.neutral ? 1 : 0) | (settings.raw ? 2 : 0) | (scope.falling ? 4 : 0))
+        dv.setUint8(19, scope.trigSrc ? 5 + scope.trigSrc : 255)
         mCommands.sendCustomAppData(b)
         watchdog.restart()
     }
@@ -102,7 +140,7 @@ Item {
 
     function changed() {
         // The next frame sets the scales, as the settings can change the size of the samples
-        shrinks = [5, 5]
+        shrinks = [5, 5, 5]
         if (running && settings.mask) {
             request()
         } else if (running) {
@@ -113,11 +151,12 @@ Item {
     }
 
     function header(dv) {
-        var p = {n: dv.getUint16(4), pre: dv.getUint16(6), mask: dv.getUint8(8),
-                 triggered: (dv.getUint8(9) & 1) !== 0, raw: (dv.getUint8(9) & 2) !== 0,
-                 f: dv.getFloat32(10), frac: dv.getFloat32(14), scale: [dv.getFloat32(18), dv.getFloat32(22)],
-                 erpm: dv.getFloat32(26), ch: [], got: 0, t0: Date.now()}
-        for (var c = 0; c < 6; c++) {
+        var p = {n: dv.getUint16(4), pre: dv.getUint16(6), mask: dv.getUint16(8),
+                 triggered: (dv.getUint8(10) & 1) !== 0, raw: (dv.getUint8(10) & 2) !== 0,
+                 f: dv.getFloat32(11), frac: dv.getFloat32(15),
+                 scale: [dv.getFloat32(19), dv.getFloat32(23), dv.getFloat32(27)],
+                 erpm: dv.getFloat32(31), ch: [], got: 0, t0: Date.now()}
+        for (var c = 0; c < 11; c++) {
             p.ch.push(p.mask & (1 << c) ? new Float32Array(p.n) : null)
         }
         pending = p
@@ -131,9 +170,9 @@ Item {
             return
         }
         for (var i = 6; i < dv.byteLength && p.got < p.n; p.got++) {
-            for (var c = 0; c < 6; c++) {
+            for (var c = 0; c < 11; c++) {
                 if (p.ch[c]) {
-                    p.ch[c][p.got] = dv.getInt16(i) * p.scale[c < 3 ? 0 : 1]
+                    p.ch[c][p.got] = dv.getInt16(i) * p.scale[groupOf(c)]
                     i += 2
                 }
             }
@@ -178,20 +217,53 @@ Item {
         return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p
     }
 
-    // Voltages from ground are positive and use all eight divisions, the rest four on each side of zero
+    // Voltages from ground and the ADC are positive and use all eight divisions, the rest four on each side
+    // of zero
     function fromBottom(g) {
-        return g === 1 && !settings.neutral
+        return g === 2 || (g === 1 && !settings.neutral)
+    }
+
+    function groupOf(c) {
+        return c < 3 ? 0 : c < 6 ? 1 : 2
+    }
+
+    function colorOf(c) {
+        return colors[c < 6 ? c % 3 : c - 6]
+    }
+
+    function nameOf(c) {
+        return c < 6 ? groupNames[groupOf(c)] + " " + channelNames[c] : c < 9 ? "ADC " + channelNames[c] : channelNames[c]
+    }
+
+    // A trigger setting goes with the next request, and at once while the lib waits for the trigger, which can be
+    // for a level that the signal never reaches
+    function retrigger() {
+        if (running && waiting) {
+            request()
+        }
+    }
+
+    function unit(g, f) {
+        return g > 0 ? " V" : f && f.raw ? " " + qsTr("counts") : " A"
     }
 
     function rescale(p) {
         var d = div.slice(), s = shrinks.slice()
-        for (var g = 0; g < 2; g++) {
+        for (var g = 0; g < 3; g++) {
+            if (g === 2 && settings.adcScale > 0) {
+                d[g] = adcDivs[settings.adcScale - 1]
+                continue
+            }
             var peak = 0
-            for (var c = 3 * g; c < 3 * g + 3; c++) {
+            for (var c of groupChannels[g]) {
                 var a = p.ch[c]
                 for (var i = 0; a && i < a.length; i++) {
                     peak = Math.max(peak, Math.abs(a[i]))
                 }
+            }
+            // Keeps the trigger level in view
+            if (g === 2 && trigSrc > 0) {
+                peak = Math.max(peak, settings.level)
             }
             var want = nice(Math.max(peak, 0.01) / (fromBottom(g) ? 7.5 : 3.75))
             if (want >= d[g] || ++s[g] > 4) {
@@ -213,6 +285,44 @@ Item {
         return Math.abs(s) >= 1e-3 || s === 0 ? number(s * 1e3) + " ms" : number(s * 1e6) + " µs"
     }
 
+    // The time from the trigger at a fraction of the width
+    function timeAt(x) {
+        var f = frame
+        return f ? (x * f.n - f.pre) / f.f :
+                   (x - (settings.mode === 2 ? 0 : settings.pre / 100)) * timeDivs[settings.timeDiv] * 10
+    }
+
+    // The value at a fraction of the height of the pane of group g
+    function valueAt(g, y) {
+        return ((fromBottom(g) ? 1 : 0.5) - y) * 8 * div[g]
+    }
+
+    function cursorText() {
+        var t = []
+        if (tCur.length) {
+            var dt = Math.abs(timeAt(tCur[1]) - timeAt(tCur[0]))
+            var hz = dt > 0 ? 1 / dt : 0
+            t.push("Δt " + time(dt) + (hz >= 1000 ? " · " + number(hz / 1000) + " kHz" : hz > 0 ? " · " + number(hz) + " Hz" : ""))
+        }
+        if (vCur && settings.mask & groupMasks[vCur.g]) {
+            t.push("Δ " + number(Math.abs(valueAt(vCur.g, vCur.y[1]) - valueAt(vCur.g, vCur.y[0]))) + unit(vCur.g, frame))
+        }
+        return t.join("\n")
+    }
+
+    // The time of a sample and the values of all its channels, with the one at the pointer in bold
+    function sampleText(f, hit) {
+        var t = "<font color=\"" + muted + "\">" + time((hit.k + f.frac - f.pre) / f.f) + " · " +
+                qsTr("sample %1").arg(hit.k) + "</font>"
+        for (var c = 0; c < 11; c++) {
+            if (f.ch[c]) {
+                var v = nameOf(c) + ": " + String(+f.ch[c][hit.k].toPrecision(4)) + unit(groupOf(c), f)
+                t += "<br><font color=\"" + colorOf(c) + "\">" + (c === hit.c ? "<b>" + v + "</b>" : v) + "</font>"
+            }
+        }
+        return t
+    }
+
     Timer {
         id: pause
         onTriggered: if (scope.running) scope.request()
@@ -225,6 +335,13 @@ Item {
         interval: 1500
         repeat: true
         onTriggered: if (scope.running) scope.request()
+    }
+
+    SequentialAnimation {
+        id: levelFade
+        PropertyAction { target: scope; property: "levelLine"; value: 1 }
+        PauseAnimation { duration: 1000 }
+        NumberAnimation { target: scope; property: "levelLine"; to: 0; duration: 400 }
     }
 
     Connections {
@@ -243,7 +360,7 @@ Item {
             if (type === "W") {
                 scope.waiting = true
                 scope.status = qsTr("Waiting for trigger")
-            } else if (type === "H" && data.byteLength >= 30) {
+            } else if (type === "H" && data.byteLength >= 35) {
                 scope.header(dv)
             } else if (type === "D") {
                 scope.chunk(dv)
@@ -259,6 +376,7 @@ Item {
         property alias to: slider.to
         property alias stepSize: slider.stepSize
         property alias value: slider.value
+        property int decimals: 0
         signal moved()
 
         Layout.fillWidth: true
@@ -274,7 +392,7 @@ Item {
                 font.pointSize: 11
             }
             Text {
-                text: Math.round(slider.value) + " " + row.unit
+                text: slider.value.toFixed(row.decimals) + " " + row.unit
                 color: scope.ink
                 font.pointSize: 11
                 font.weight: Font.Medium
@@ -293,6 +411,7 @@ Item {
         id: chips
         property string text
         property int shift
+        property int count: 3
 
         Layout.fillWidth: true
         spacing: 6
@@ -305,7 +424,7 @@ Item {
         }
 
         Repeater {
-            model: ["A", "B", "C"]
+            model: scope.channelNames.slice(chips.shift, chips.shift + chips.count)
 
             Chip {
                 readonly property int bit: 1 << (index + chips.shift)
@@ -398,23 +517,156 @@ Item {
                     onPaint: {
                         var ctx = getContext("2d")
                         ctx.reset()
-                        var groups = [0, 1].filter(g => settings.mask & (7 << 3 * g))
-                        var axis = 18, gap = 14
-                        var paneH = (height - axis - gap * (groups.length - 1)) / groups.length
-                        if (!groups.length || paneH < 20 || width < 40) {
+                        var ps = panes()
+                        if (!ps.length || ps[0].h < 20 || width < 40) {
                             return
                         }
                         ctx.font = "12px sans-serif"
-                        groups.forEach((g, k) => drawPane(ctx, k * (paneH + gap), paneH, g))
+                        ps.forEach(p => drawPane(ctx, p))
                         drawAxis(ctx, height - 4)
                     }
 
-                    // Grid of ten by eight divisions with the traces of a group, and the trigger time
-                    function drawPane(ctx, top, h, g) {
-                        var w = width, f = scope.frame
-                        var zero = top + (scope.fromBottom(g) ? h : h / 2)
+                    // A pane for each group that is shown, above the time axis
+                    function panes() {
+                        var groups = [0, 1, 2].filter(g => settings.mask & scope.groupMasks[g])
+                        var axis = 18, gap = 14
+                        var h = (height - axis - gap * (groups.length - 1)) / groups.length
+                        return groups.map((g, k) => {
+                            var top = k * (h + gap)
+                            return {g: g, top: top, h: h, zero: top + (scope.fromBottom(g) ? h : h / 2),
+                                    px: h / 8 / scope.div[g]}
+                        })
+                    }
 
-                        ctx.lineWidth = 1
+                    // Shifted by the part of a sample from the crossing, so that the traces stay in place
+                    function xAt(f, k) {
+                        return (k + f.frac) * width / f.n
+                    }
+
+                    // The nearest sample within 12 px, of the pane under the pointer
+                    function sampleAt(mx, my) {
+                        var f = scope.frame, best = null, dist = 12
+                        var p = panes().find(p => my >= p.top && my <= p.top + p.h)
+                        if (!f || !p) {
+                            return null
+                        }
+                        var k0 = Math.round(mx * f.n / width - f.frac), r = Math.ceil(dist * f.n / width) + 1
+                        for (var c of scope.groupChannels[p.g]) {
+                            for (var k = Math.max(0, k0 - r); f.ch[c] && k <= Math.min(f.n - 1, k0 + r); k++) {
+                                var d = Math.hypot(xAt(f, k) - mx, p.zero - f.ch[c][k] * p.px - my)
+                                if (d < dist) {
+                                    dist = d
+                                    best = {k: k, c: c, x: mx, y: my}
+                                }
+                            }
+                        }
+                        return best
+                    }
+
+                    HoverHandler {
+                        enabled: settings.dots
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
+                        onPointChanged: if (hovered) scope.hit = plot.sampleAt(point.position.x, point.position.y)
+                        onHoveredChanged: if (!hovered) scope.hit = null
+                    }
+
+                    // Phones have no hover, so a tap shows the sample until the next tap
+                    TapHandler {
+                        enabled: settings.dots
+                        onTapped: function(eventPoint) {
+                            scope.hit = plot.sampleAt(eventPoint.position.x, eventPoint.position.y)
+                        }
+                    }
+
+                    // The values of the sample at the pointer, beside it
+                    Rectangle {
+                        readonly property var f: scope.frame
+                        readonly property var hit: scope.hit
+                        visible: settings.dots && hit !== null && f !== null && hit.k < f.n && f.ch[hit.c] !== null
+                        x: !hit ? 0 : hit.x + 14 + width < plot.width ? hit.x + 14 : Math.max(0, hit.x - 14 - width)
+                        y: !hit ? 0 : hit.y + 14 + height < plot.height ? hit.y + 14 : Math.max(0, hit.y - 14 - height)
+                        width: values.implicitWidth + 16
+                        height: values.implicitHeight + 12
+                        radius: 5
+                        color: scope.card
+                        border.color: scope.cardEdge
+
+                        Text {
+                            id: values
+                            x: 8
+                            y: 6
+                            textFormat: Text.StyledText
+                            text: parent.visible ? scope.sampleText(parent.f, parent.hit) : ""
+                            color: scope.ink
+                            font.pixelSize: 13
+                        }
+                    }
+
+                    // The differences between the cursors
+                    Rectangle {
+                        visible: deltas.text !== ""
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 4
+                        width: deltas.implicitWidth + 16
+                        height: deltas.implicitHeight + 12
+                        radius: 5
+                        color: scope.card
+                        border.color: scope.cardEdge
+
+                        Text {
+                            id: deltas
+                            x: 8
+                            y: 6
+                            text: scope.cursorText()
+                            color: scope.ink
+                            font.pixelSize: 13
+                        }
+                    }
+
+                    // The cursor within 10 px of a press, which the drag then moves
+                    function cursorAt(pos) {
+                        var t = scope.tCur.findIndex(x => Math.abs(x * width - pos.x) < 10)
+                        if (t >= 0) {
+                            return {t: t}
+                        }
+                        var p = scope.vCur ? panes().find(p => p.g === scope.vCur.g) : null
+                        var v = p ? scope.vCur.y.findIndex(y => Math.abs(p.top + y * p.h - pos.y) < 10) : -1
+                        return v >= 0 ? {v: v} : null
+                    }
+
+                    function moveCursor(c, pos) {
+                        var clamp = x => Math.max(0, Math.min(1, x))
+                        if (c.t !== undefined) {
+                            var t = scope.tCur.slice()
+                            t[c.t] = clamp(pos.x / width)
+                            scope.tCur = t
+                            return
+                        }
+                        // The pair goes to the pane under the pointer, as the cursors of a pair share the unit
+                        var p = panes().find(p => pos.y >= p.top && pos.y <= p.top + p.h)
+                        if (p) {
+                            var v = {g: p.g, y: scope.vCur.y.slice()}
+                            v.y[c.v] = clamp((pos.y - p.top) / p.h)
+                            scope.vCur = v
+                        }
+                    }
+
+                    DragHandler {
+                        property var cursor: null
+                        target: null
+                        onActiveChanged: cursor = active ? plot.cursorAt(centroid.pressPosition) : null
+                        onCentroidChanged: if (cursor) plot.moveCursor(cursor, centroid.position)
+                    }
+
+                    // Grid of ten by eight divisions with the traces of a group, and the trigger time
+                    function drawPane(ctx, p) {
+                        var w = width, f = scope.frame
+                        var top = p.top, h = p.h, g = p.g, zero = p.zero
+
+                        // One device pixel, as QPainter strokes wider lines through a rasterizer that takes many
+                        // times the CPU on long traces
+                        ctx.lineWidth = 1 / Screen.devicePixelRatio
                         ctx.strokeStyle = Utility.getAppHexColor("line")
                         ctx.beginPath()
                         for (var i = 0; i <= 10; i++) {
@@ -437,26 +689,38 @@ Item {
                             ctx.beginPath()
                             ctx.rect(0, top, w, h)
                             ctx.clip()
-                            ctx.lineWidth = 1.5
-                            ctx.lineJoin = "round"
-                            var px = h / 8 / scope.div[g]
-                            for (var c = 3 * g; c < 3 * g + 3; c++) {
+                            for (var c of scope.groupChannels[g]) {
                                 var a = f.ch[c]
                                 if (!a) {
                                     continue
                                 }
-                                ctx.strokeStyle = scope.colors[c % 3]
+                                ctx.strokeStyle = scope.colorOf(c)
+                                ctx.fillStyle = scope.colorOf(c)
                                 ctx.beginPath()
-                                // Shifted by the part of a sample from the crossing, so that it stays in place
                                 for (var k = 0; k < a.length; k++) {
-                                    var x = (k + f.frac) * w / f.n
-                                    var y = zero - a[k] * px
+                                    var x = xAt(f, k)
+                                    var y = zero - a[k] * p.px
                                     if (k === 0) {
                                         ctx.moveTo(x, y)
                                     } else {
                                         ctx.lineTo(x, y)
                                     }
                                 }
+                                ctx.stroke()
+                                if (settings.dots) {
+                                    // Smaller when the samples are close, so that they stay apart. Squares, as filling
+                                    // circles takes the slow rasterizer too.
+                                    var r = Math.max(1, Math.min(2, 0.35 * w / f.n))
+                                    for (k = 0; k < a.length; k++) {
+                                        ctx.fillRect(xAt(f, k) - r, zero - a[k] * p.px - r, 2 * r, 2 * r)
+                                    }
+                                }
+                            }
+                            var hit = scope.hit
+                            if (settings.dots && hit && f.ch[hit.c] && hit.k < f.n && scope.groupOf(hit.c) === g) {
+                                ctx.strokeStyle = scope.ink
+                                ctx.beginPath()
+                                ctx.arc(xAt(f, hit.k), zero - f.ch[hit.c][hit.k] * p.px, 5.5, 0, 2 * Math.PI)
                                 ctx.stroke()
                             }
                             ctx.restore()
@@ -476,13 +740,54 @@ Item {
                             ctx.lineTo(xt, top + 7)
                             ctx.closePath()
                             ctx.fill()
+
+                            // The level of a trigger on the ADC, at the right edge
+                            var yl = zero - settings.level * p.px
+                            if (scope.trigSrc > 0 && g === 2 && yl >= top && yl <= top + h) {
+                                ctx.beginPath()
+                                ctx.moveTo(w, yl - 5)
+                                ctx.lineTo(w, yl + 5)
+                                ctx.lineTo(w - 7, yl)
+                                ctx.closePath()
+                                ctx.fill()
+                                if (scope.levelLine > 0) {
+                                    ctx.globalAlpha = scope.levelLine
+                                    ctx.beginPath()
+                                    ctx.moveTo(0, Math.round(yl) + 0.5)
+                                    ctx.lineTo(w, Math.round(yl) + 0.5)
+                                    ctx.stroke()
+                                    ctx.globalAlpha = 1
+                                }
+                            }
                         }
+
+                        // The time cursors cross all panes and have their times in the first
+                        var vc = scope.vCur && scope.vCur.g === g ? scope.vCur.y : []
+                        ctx.strokeStyle = scope.ink
+                        ctx.fillStyle = scope.ink
+                        ctx.beginPath()
+                        scope.tCur.forEach(x => {
+                            ctx.moveTo(Math.round(x * w) + 0.5, top)
+                            ctx.lineTo(Math.round(x * w) + 0.5, top + h)
+                        })
+                        vc.forEach(y => {
+                            ctx.moveTo(0, Math.round(top + y * h) + 0.5)
+                            ctx.lineTo(w, Math.round(top + y * h) + 0.5)
+                        })
+                        ctx.stroke()
+                        ctx.textAlign = "right"
+                        vc.forEach(y => ctx.fillText(scope.number(scope.valueAt(g, y)) + scope.unit(g, f), w - 4, top + y * h - 4))
+                        scope.tCur.forEach(x => {
+                            if (top === 0) {
+                                ctx.textAlign = x > 0.8 ? "right" : "left"
+                                ctx.fillText(scope.time(scope.timeAt(x)), x * w + (x > 0.8 ? -4 : 4), top + h - 6)
+                            }
+                        })
 
                         ctx.fillStyle = scope.muted
                         ctx.textAlign = "left"
-                        var unit = g === 1 ? " V" : f && f.raw ? " " + qsTr("counts") : " A"
-                        ctx.fillText((g === 0 ? qsTr("Current") : qsTr("Voltage")) + " · " +
-                                     scope.number(scope.div[g]) + unit + "/div", 6, top + 15)
+                        ctx.fillText(scope.groupNames[g] + " · " + scope.number(scope.div[g]) + scope.unit(g, f) + "/div",
+                                     6, top + 15)
                         if (!f) {
                             ctx.textAlign = "center"
                             ctx.fillText(qsTr("Run to capture"), w / 2, top + h / 2 - 6)
@@ -491,16 +796,14 @@ Item {
 
                     // Time from the trigger at every other division
                     function drawAxis(ctx, y) {
-                        var f = scope.frame
-                        var span = f ? f.n / f.f : scope.timeDivs[settings.timeDiv] * 10
-                        var pre = f ? f.pre / f.n : settings.mode === 2 ? 0 : settings.pre / 100
                         ctx.fillStyle = scope.muted
                         for (var i = 0; i <= 10; i += 2) {
                             ctx.textAlign = i === 0 ? "left" : i === 10 ? "right" : "center"
-                            ctx.fillText(scope.time((i / 10 - pre) * span), width * i / 10, y)
+                            ctx.fillText(scope.time(scope.timeAt(i / 10)), width * i / 10, y)
                         }
                     }
                 }
+
             }
         }
 
@@ -520,6 +823,31 @@ Item {
 
                 PhaseChips { text: qsTr("Current"); shift: 0 }
                 PhaseChips { text: qsTr("Voltage"); shift: 3 }
+                PhaseChips { text: qsTr("ADC"); shift: 6; count: 5 }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Text {
+                        text: qsTr("ADC scale")
+                        color: scope.normal
+                        font.pointSize: 11
+                    }
+
+                    ComboBox {
+                        Layout.fillWidth: true
+                        model: [qsTr("Auto")].concat(scope.adcDivs.map(v => v + " V/div"))
+                        currentIndex: settings.adcScale
+                        onActivated: function(index) {
+                            settings.adcScale = index
+                            if (scope.frame) {
+                                scope.rescale(scope.frame)
+                                plot.requestPaint()
+                            }
+                        }
+                    }
+                }
 
                 Switch {
                     text: qsTr("Raw currents, in ADC counts")
@@ -561,7 +889,36 @@ Item {
                     }
                 }
 
-                SectionHeader { text: qsTr("Trigger on position +") }
+                CheckBox {
+                    text: qsTr("Show samples as points")
+                    checked: settings.dots
+                    onToggled: {
+                        settings.dots = checked
+                        scope.hit = null
+                        plot.requestPaint()
+                    }
+                }
+
+                SectionHeader { text: qsTr("Cursors") }
+
+                RowLayout {
+                    spacing: 6
+
+                    Chip {
+                        text: qsTr("Time")
+                        checked: scope.tCur.length > 0
+                        onClicked: scope.tCur = scope.tCur.length ? [] : [0.3, 0.7]
+                    }
+
+                    Chip {
+                        text: qsTr("Value")
+                        checked: scope.vCur !== null
+                        onClicked: scope.vCur = scope.vCur ? null :
+                                   {g: Math.max(0, [0, 1, 2].findIndex(g => settings.mask & scope.groupMasks[g])), y: [0.3, 0.7]}
+                    }
+                }
+
+                SectionHeader { text: qsTr("Trigger") }
 
                 SegmentedBar {
                     Layout.fillWidth: true
@@ -573,7 +930,37 @@ Item {
                     }
                 }
 
+                ComboBox {
+                    Layout.fillWidth: true
+                    enabled: settings.mode !== 2
+                    model: scope.trigSources
+                    currentIndex: scope.trigSrc
+                    onActivated: function(index) {
+                        scope.trigSrc = index
+                        // The level shows on the plot of the channel
+                        if (index > 0 && !(settings.mask & 1 << (5 + index))) {
+                            settings.mask |= 1 << (5 + index)
+                            scope.changed()
+                        } else {
+                            scope.retrigger()
+                        }
+                    }
+                }
+
+                SegmentedBar {
+                    Layout.fillWidth: true
+                    enabled: settings.mode !== 2
+                    model: scope.trigSrc ? [qsTr("Rising"), qsTr("Falling")] : [qsTr("Forward"), qsTr("Backward")]
+                    currentIndex: scope.falling ? 1 : 0
+                    onActivated: function(index) {
+                        scope.falling = index === 1
+                        scope.retrigger()
+                    }
+                }
+
+                // Restarting the frame at each step of these would hold the plot while the slider moves
                 SliderRow {
+                    visible: scope.trigSrc === 0
                     text: qsTr("Electrical angle")
                     unit: "°"
                     enabled: settings.mode !== 2
@@ -583,7 +970,24 @@ Item {
                     value: settings.angle
                     onMoved: {
                         settings.angle = value
-                        scope.changed()
+                        scope.retrigger()
+                    }
+                }
+
+                SliderRow {
+                    visible: scope.trigSrc > 0
+                    text: qsTr("Level")
+                    unit: "V"
+                    decimals: 2
+                    enabled: settings.mode !== 2
+                    from: 0
+                    to: 3.3
+                    stepSize: 0.05
+                    value: settings.level
+                    onMoved: {
+                        settings.level = value
+                        scope.retrigger()
+                        levelFade.restart()
                     }
                 }
 
@@ -597,7 +1001,7 @@ Item {
                     value: settings.pre
                     onMoved: {
                         settings.pre = value
-                        scope.changed()
+                        scope.retrigger()
                     }
                 }
 

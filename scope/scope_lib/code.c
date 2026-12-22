@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Oscilloscope of the phase currents and voltages. The samples are taken in the PWM callback and sent to
-// the UI of the package as custom app data, one frame for each request, so that the UI sets the pace.
+// Oscilloscope of the phase currents and voltages, of ADC 1 to 3 and of the sin/cos encoder. The samples are taken in
+// the PWM callback and sent to the UI of the package as custom app data, one frame for each request, so that the UI
+// sets the pace.
 #include "vesc_c_if.h"
 
 HEADER
@@ -8,30 +9,37 @@ HEADER
 #define LEN_MAX		1000
 // Leaves room for the framing of CAN forwarding and BLE
 #define PKT_MAX		400
-#define CH_NUM		6
+// Ia, Ib, Ic, Va, Vb, Vc, ADC 1, ADC 2, ADC 3, sin and cos, in groups with a scale each: the currents, the
+// voltages and the ADC
+#define CH_NUM		11
+#define GRP_NUM		3
+#define CH_ADC		6
+// The trigger source that is not a channel
+#define SRC_POS		CH_NUM
+// Against the noise of the ADC, so that the trigger takes the edge and not the noise around the level
+#define ADC_HYST	0.02
 // The packets start with this byte and their type
 #define MAGIC		'O'
 
 enum { MODE_AUTO, MODE_NORMAL, MODE_FREE };
 enum { ST_IDLE, ST_ARMED, ST_DONE };
 
-// Half floats, as the ADC has 12 bits
-typedef struct {
-	__fp16 ch[CH_NUM]; // Ia, Ib, Ic, Va, Vb, Vc
-} sample_t;
-
 typedef struct {
 	// Held while the request and the buffer change, as the handler of the app data and the thread both use them
 	lib_mutex lock;
 	lib_semaphore wake;
 	lib_thread thread;
-	sample_t *buf;
+	// Half floats of the channels in the mask, as the ADC has 12 bits
+	__fp16 *buf;
 	int buf_len;
 
-	int seq, n, pre, decim, mode, motor, mask;
+	int seq, n, pre, decim, mode, motor, mask, nch;
+	uint8_t chs[CH_NUM];
 	bool neutral, raw;
-	float angle, f_samp, timeout, armed_at, wait_sent, active_at;
-	float scale[2];
+	int src;
+	bool falling;
+	float level, hyst, f_samp, timeout, armed_at, wait_sent, active_at;
+	float scale[GRP_NUM];
 
 	// The capture of the PWM callback. Post is the number of samples still to take from the trigger, and
 	// negative before it.
@@ -39,11 +47,15 @@ typedef struct {
 	volatile bool force;
 	volatile int post;
 	int now, filled, decim_cnt, start;
-	float pos_last, frac;
-	bool triggered;
+	float x_last, frac;
+	bool low, triggered;
 
 	uint8_t pkt[PKT_MAX];
 } data;
+
+static int grp(int c) {
+	return c < 3 ? 0 : c < CH_ADC ? 1 : 2;
+}
 
 static void pwm_cb(void) {
 	data *d = (data*)ARG;
@@ -54,34 +66,71 @@ static void pwm_cb(void) {
 	}
 	d->decim_cnt = 0;
 
-	float curr[3], volts[3];
-	VESC_IF->mc_get_phase_currents(curr, d->raw);
-	VESC_IF->mc_get_phase_voltages(volts);
-	sample_t *s = &d->buf[d->now];
-	for (int i = 0;i < 3;i++) {
-		s->ch[i] = curr[i];
-		s->ch[i + 3] = volts[i];
-	}
-
-	// Position from the trigger angle, -180 to 180 degrees
-	float pos = VESC_IF->foc_get_phase() - d->angle;
-	if (pos >= 180.0) {
-		pos -= 360.0;
-	} else if (pos < -180.0) {
-		pos += 360.0;
-	}
-
-	if (d->post < 0 && d->filled >= d->pre) {
-		// A step of half a turn or more is the wrap on the other side, or backwards
-		const bool cross = d->filled > 0 && d->pos_last < 0.0 && pos >= 0.0 && pos - d->pos_last < 180.0;
-		if (cross || d->force || d->mode == MODE_FREE) {
-			d->triggered = cross;
-			// The part of the sample period from the crossing to this sample
-			d->frac = cross ? pos / (pos - d->pos_last) : 0.0;
-			d->post = d->n - d->pre;
+	float v[CH_NUM];
+	VESC_IF->mc_get_phase_currents(v, d->raw);
+	VESC_IF->mc_get_phase_voltages(v + 3);
+	if (d->neutral) {
+		// A division takes 14 cycles
+		const float mean = (v[3] + v[4] + v[5]) * (1.0 / 3.0);
+		for (int i = 3;i < 6;i++) {
+			v[i] -= mean;
 		}
 	}
-	d->pos_last = pos;
+	// The ADC is read for the channels shown and for the trigger, as each read is a call into the firmware. Written
+	// out, as at -Os a loop over them adds half the time of the call to each.
+	const int reads = d->mask | 1 << d->src;
+	if (reads & (1 << 6)) {
+		v[6] = VESC_IF->io_read_analog(VESC_PIN_ADC1);
+	}
+	if (reads & (1 << 7)) {
+		v[7] = VESC_IF->io_read_analog(VESC_PIN_ADC2);
+	}
+	if (reads & (1 << 8)) {
+		v[8] = VESC_IF->io_read_analog(VESC_PIN_ADC3);
+	}
+	if (reads & (1 << 9)) {
+		v[9] = VESC_IF->io_read_analog(VESC_PIN_ENC_SIN);
+	}
+	if (reads & (1 << 10)) {
+		v[10] = VESC_IF->io_read_analog(VESC_PIN_ENC_COS);
+	}
+
+	// Tested at the end, as -Os tests a for loop at the start and branches back, which doubles its cost
+	__fp16 *s = d->buf + d->now * d->nch;
+	const uint8_t *ch = d->chs, *end = d->chs + d->nch;
+	do {
+		*s++ = v[*ch++];
+	} while (ch < end);
+
+	// How far past the level, so positive after the edge. The position is from the trigger angle, -180 to 180
+	// degrees.
+	float x = d->src == SRC_POS ? VESC_IF->foc_get_phase() - d->level : v[d->src] - d->level;
+	if (d->src == SRC_POS && x >= 180.0) {
+		x -= 360.0;
+	} else if (d->src == SRC_POS && x < -180.0) {
+		x += 360.0;
+	}
+	if (d->falling) {
+		x = -x;
+	}
+
+	// The edge from below the hysteresis to the level. A step of half a turn or more is the wrap of the position
+	// on the other side.
+	bool cross = false;
+	if (x < -d->hyst) {
+		d->low = true;
+	} else if (x >= 0.0) {
+		cross = d->low && (d->src != SRC_POS || x - d->x_last < 180.0);
+		d->low = false;
+	}
+
+	if (d->post < 0 && d->filled >= d->pre && (cross || d->force || d->mode == MODE_FREE)) {
+		d->triggered = cross;
+		// The part of the sample period from the crossing to this sample
+		d->frac = cross ? x / (x - d->x_last) : 0.0;
+		d->post = d->n - d->pre;
+	}
+	d->x_last = x;
 
 	if (++d->now == d->n) {
 		d->now = 0;
@@ -116,21 +165,18 @@ static float get_f32(const uint8_t *b) {
 	return v.f;
 }
 
-static float value(const data *d, const sample_t *s, int ch) {
-	float v = s->ch[ch];
-	if (ch >= 3 && d->neutral) {
-		v -= ((float)s->ch[3] + (float)s->ch[4] + (float)s->ch[5]) / 3.0;
-	}
-	return v;
-}
-
-// Request: seq, samples, span in seconds, mode, trigger angle, pre-trigger percent, channel mask and
-// options: voltages from neutral and raw currents. The span sets the decimation, and with it the number of
+// Request: seq, samples, span in seconds, mode, trigger level, pre-trigger percent, channel mask, options and
+// trigger source. The level is the angle for the position. The options are voltages from neutral, raw currents
+// and the falling edge, or backwards for the position. The span sets the decimation, and with it the number of
 // samples up to the requested.
 static void arm(data *d, const uint8_t *b) {
-	const int mask = b[14] & 0x3F;
+	const int mask = get_u16(b + 14) & ((1 << CH_NUM) - 1);
 	if (!mask) {
 		return;
+	}
+	int nch = 0;
+	for (int c = 0;c < CH_NUM;c++) {
+		nch += (mask >> c) & 1;
 	}
 
 	const float full = get_f32(b + 4) * VESC_IF->mc_get_sampling_frequency_now();
@@ -144,10 +190,10 @@ static void arm(data *d, const uint8_t *b) {
 	VESC_IF->mutex_lock(d->lock);
 	VESC_IF->mc_set_pwm_callback(0);
 	d->state = ST_IDLE;
-	if (d->buf_len < n) {
+	if (d->buf_len < n * nch) {
 		VESC_IF->free(d->buf);
-		d->buf = VESC_IF->malloc(n * sizeof(sample_t));
-		d->buf_len = d->buf ? n : 0;
+		d->buf = VESC_IF->malloc(n * nch * sizeof(__fp16));
+		d->buf_len = d->buf ? n * nch : 0;
 	}
 
 	if (d->buf) {
@@ -156,10 +202,20 @@ static void arm(data *d, const uint8_t *b) {
 		d->pre = pre < n ? pre : n - 1;
 		d->decim = decim;
 		d->mode = b[8];
-		d->angle = get_f32(b + 9);
+		d->level = get_f32(b + 9);
+		d->src = b[17] < CH_NUM ? b[17] : SRC_POS;
+		d->falling = b[16] & 4;
+		d->hyst = d->src == SRC_POS ? 0.0 : ADC_HYST;
+		d->low = false;
 		d->mask = mask;
-		d->neutral = b[15] & 1;
-		d->raw = b[15] & 2;
+		d->nch = 0;
+		for (int c = 0;c < CH_NUM;c++) {
+			if (mask & (1 << c)) {
+				d->chs[d->nch++] = c;
+			}
+		}
+		d->neutral = b[16] & 1;
+		d->raw = b[16] & 2;
 		d->motor = VESC_IF->mc_motor_now();
 		d->f_samp = VESC_IF->mc_get_sampling_frequency_now() / decim;
 		d->timeout = 2.0 * n / d->f_samp + 0.1;
@@ -174,7 +230,7 @@ static void arm(data *d, const uint8_t *b) {
 		d->state = ST_ARMED;
 		VESC_IF->mc_set_pwm_callback(pwm_cb);
 	} else {
-		VESC_IF->printf("Oscilloscope: no memory for %d samples", n);
+		VESC_IF->printf("Oscilloscope: no memory for %d samples of %d channels", n, nch);
 	}
 	VESC_IF->mutex_unlock(d->lock);
 }
@@ -189,19 +245,18 @@ static void disarm(data *d) {
 	VESC_IF->mutex_unlock(d->lock);
 }
 
-// Each group, currents and voltages, is scaled to the int16 range by its peak
+// Each group is scaled to the int16 range by its peak
 static int put_header(data *d) {
-	float peak[2] = {0.0, 0.0};
-	for (int i = 0;i < d->n;i++) {
-		for (int c = 0;c < CH_NUM;c++) {
-			const float v = value(d, &d->buf[i], c);
-			const float a = v < 0.0 ? -v : v;
-			if ((d->mask & (1 << c)) && a > peak[c / 3]) {
-				peak[c / 3] = a;
-			}
+	float peak[GRP_NUM] = {0.0, 0.0, 0.0};
+	for (int i = 0;i < d->n * d->nch;i++) {
+		const float v = d->buf[i];
+		const float a = v < 0.0 ? -v : v;
+		const int g = grp(d->chs[i % d->nch]);
+		if (a > peak[g]) {
+			peak[g] = a;
 		}
 	}
-	for (int g = 0;g < 2;g++) {
+	for (int g = 0;g < GRP_NUM;g++) {
 		d->scale[g] = peak[g] > 0.0 ? peak[g] / 32767.0 : 1.0;
 	}
 
@@ -213,23 +268,20 @@ static int put_header(data *d) {
 	put_u16(b, &i, d->seq);
 	put_u16(b, &i, d->n);
 	put_u16(b, &i, d->pre);
-	b[i++] = d->mask;
+	put_u16(b, &i, d->mask);
 	b[i++] = d->triggered | d->raw << 1;
 	put_f32(b, &i, d->f_samp);
 	put_f32(b, &i, d->frac);
-	put_f32(b, &i, d->scale[0]);
-	put_f32(b, &i, d->scale[1]);
+	for (int g = 0;g < GRP_NUM;g++) {
+		put_f32(b, &i, d->scale[g]);
+	}
 	put_f32(b, &i, VESC_IF->mc_get_rpm());
 	return i;
 }
 
 // The samples from first that fit in a packet
 static int put_chunk(data *d, int *first) {
-	int nch = 0;
-	for (int c = 0;c < CH_NUM;c++) {
-		nch += (d->mask >> c) & 1;
-	}
-	const int fit = (PKT_MAX - 6) / (2 * nch);
+	const int fit = (PKT_MAX - 6) / (2 * d->nch);
 	const int cnt = d->n - *first < fit ? d->n - *first : fit;
 
 	uint8_t *b = d->pkt;
@@ -239,12 +291,10 @@ static int put_chunk(data *d, int *first) {
 	put_u16(b, &i, d->seq);
 	put_u16(b, &i, *first);
 	for (int k = 0;k < cnt;k++) {
-		const sample_t *s = &d->buf[(d->start + *first + k) % d->n];
-		for (int c = 0;c < CH_NUM;c++) {
-			if (d->mask & (1 << c)) {
-				const float q = value(d, s, c) / d->scale[c / 3];
-				put_u16(b, &i, (int)(q + (q < 0.0 ? -0.5 : 0.5)));
-			}
+		const __fp16 *s = d->buf + (d->start + *first + k) % d->n * d->nch;
+		for (int j = 0;j < d->nch;j++) {
+			const float q = s[j] / d->scale[grp(d->chs[j])];
+			put_u16(b, &i, (int)(q + (q < 0.0 ? -0.5 : 0.5)));
 		}
 	}
 	*first += cnt;
@@ -253,7 +303,7 @@ static int put_chunk(data *d, int *first) {
 
 static void app_data(unsigned char *b, unsigned int len) {
 	data *d = (data*)ARG;
-	if (len >= 18 && b[0] == MAGIC && b[1] == 'R') {
+	if (len >= 20 && b[0] == MAGIC && b[1] == 'R') {
 		arm(d, b + 2);
 	} else if (len >= 2 && b[0] == MAGIC && b[1] == 'S') {
 		disarm(d);
