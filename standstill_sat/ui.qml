@@ -142,15 +142,34 @@ Item {
                 }
             }
 
-            SubgroupBar {
-                id: tabs
+            RowLayout {
                 Layout.fillWidth: true
-                model: [qsTr("Flux Q"), qsTr("Flux D"), qsTr("Inductance"), qsTr("MTPA Angle"), qsTr("MTPA Error"),
-                    qsTr("Observer"), qsTr("Observer Error"), qsTr("Model"), qsTr("Incremental")]
-                onCurrentIndexChanged: plot.requestPaint()
+
+                SubgroupBar {
+                    id: tabs
+                    Layout.fillWidth: true
+                    model: [qsTr("Flux Q"), qsTr("Flux D"), qsTr("Inductance"), qsTr("MTPA Angle"), qsTr("MTPA Error"),
+                        qsTr("Observer"), qsTr("Observer Error"), qsTr("Model"), qsTr("Incremental")]
+                    onCurrentIndexChanged: plot.requestPaint()
+                }
+
+                // Qt takes no images to the clipboard on Android, and older VESC Tool versions have no way to copy one
+                ToolButton {
+                    Layout.preferredHeight: 44
+                    Layout.alignment: Qt.AlignTop
+                    visible: Qt.platform.os !== "android" && typeof Utility.copyImageToClipboard === "function"
+                    icon.source: "qrc" + Utility.getThemePath() + "icons_textedit/Copy-96.png"
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Copy the plot as an image")
+                    onClicked: plotWell.grabToImage(function(r) {
+                        Utility.copyImageToClipboard(r.image)
+                        VescIf.emitStatusMessage(qsTr("Plot copied to the clipboard"), true)
+                    })
+                }
             }
 
             Rectangle {
+                id: plotWell
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 radius: 5

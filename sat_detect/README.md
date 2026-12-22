@@ -21,7 +21,7 @@ Press Full Setup for everything at once, see below. Or pick a calibration, press
 
 LC-HFI takes longer on a motor with little saliency.
 
-The plot is on the left in landscape and on top in portrait, with a panel beside or below it that scrolls. Stop and the status sit above the plot, and chips above the plot pick the plot. The panel has Full Setup, the calibrations, and the result of the last one with Apply and Reload.
+The plot is on the left in landscape and on top in portrait, with a panel beside or below it that scrolls. Stop and the status sit above the plot, and chips above the plot pick the plot. The copy button beside the chips copies the plot as an image, in VESC Tool versions that can put an image on the clipboard and not on Android, where Qt cannot. The panel has Full Setup, the calibrations, and the result of the last one with Apply and Reload.
 
 ## Full Setup
 

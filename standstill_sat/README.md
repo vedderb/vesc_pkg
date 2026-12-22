@@ -30,7 +30,7 @@ You get:
 
 ## Layout
 
-The plot is on the left in landscape and on top in portrait, with the settings and the result in a panel beside or below it that scrolls. Start, Continue and Stop sit above the plot with the status, and chips above the plot pick the plot. **What the settings do** shows the help of each setting.
+The plot is on the left in landscape and on top in portrait, with the settings and the result in a panel beside or below it that scrolls. Start, Continue and Stop sit above the plot with the status, and chips above the plot pick the plot. The copy button beside the chips copies the plot as an image, in VESC Tool versions that can put an image on the clipboard and not on Android, where Qt cannot. **What the settings do** shows the help of each setting.
 
 ## Settings
 
