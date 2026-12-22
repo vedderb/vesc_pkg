@@ -10,16 +10,16 @@ You need:
 
 * Firmware with the raw drive of the bridge for packages.
 * A detected motor. The inductances and the flux linkage come from the motor configuration.
-* The rotor free to turn a little, as current aligns it before each run. It may be loaded or braked. With Locked Rotor it is aligned once and then locked instead.
+* The rotor free to turn a little, as current aligns it before each run. It may be loaded or braked. With Locked rotor it is aligned once and then locked instead.
 * The motor off and at rest, and on a dual controller the other motor off as well.
 
 Then:
 
 1. Set **Current** to the highest current the motor will run at.
-2. Set **D Current** to the negative d axis current that MTPA or field weakening needs at that current, about 0.5 to 0.7 of it. Negative d axis current works against the magnets, so stay within what the motor is rated for.
+2. Set **D current** to the negative d axis current that MTPA or field weakening needs at that current, about 0.5 to 0.7 of it. Negative d axis current works against the magnets, so stay within what the motor is rated for.
 3. Leave the other settings at their defaults for a first run.
 4. Press **Start**. One run takes about 1.5 s, so the default 7 angles and 5 repeats take about a minute.
-5. Check the status line and the plots, then press **Apply**.
+5. Check the status, the Result section and the plots, then press **Apply**.
 
 You get:
 
@@ -28,17 +28,21 @@ You get:
 * Plots of the flux, the inductances, the best MTPA angle and what the firmware loses against it, the observer angle error and the incremental inductances.
 * All of it as CSV.
 
+## Layout
+
+The plot is on the left in landscape and on top in portrait, with the settings and the result in a panel beside or below it that scrolls. Start, Continue and Stop sit above the plot with the status, and chips above the plot pick the plot. **What the settings do** shows the help of each setting.
+
 ## Settings
 
 * **Current:** the peak current of the triangles. Each run also stays within 85 % of the motor current limits, as the current can run ahead of the ramps where the iron saturates. The controller, the motor and the supply must deliver it for a few milliseconds.
-* **D Current:** the largest d axis current, in both directions. The map and the MTPA angle only reach the negative d axis current that was measured. 0 measures only the q axis, and the motion correction then has only the q axis too.
+* **D current:** the largest d axis current, in both directions. The map and the MTPA angle only reach the negative d axis current that was measured. 0 measures only the q axis, and the motion correction then has only the q axis too.
 * **Angles:** the number of current angles from the q axis to the negative d axis, evenly spaced. More resolve the map better and take longer. The angle is from the q axis towards negative id, so 0 is pure q axis current.
 * **Ramp:** the shortest time of each ramp from zero to the peak. 0, the default, ramps as fast as the voltage allows. Keep it short, see Rotor Motion below.
-* **Align Current:** the current that turns the rotor to a known angle before each run. It must overcome friction and cogging.
+* **Align current:** the current that turns the rotor to a known angle before each run. It must overcome friction and cogging.
 * **Repeats:** the runs at each angle that are averaged. Each is at another rotor position and aligned from the other side, see Repeats and Triangle Order below.
-* **Measure Resistance:** measures the resistance first and uses it in place of the configured one, see Resistance below.
-* **Triangle Order:** positive first, negative first, or alternating with each repeat, which is the default.
-* **Locked Rotor:** aligns the rotor once and waits for it to be locked, see Locked Rotor below.
+* **Measure resistance:** measures the resistance first and uses it in place of the configured one, see Resistance below.
+* **Triangle order:** positive first, negative first, or alternating with each repeat, which is the default.
+* **Locked rotor:** aligns the rotor once and waits for it to be locked, see Locked Rotor below.
 
 ## Good Results
 
@@ -52,11 +56,11 @@ The torque of each run turns the rotor a little. The package measures that and c
 | 20° | about 4 % |
 | 30° | about 10 % |
 
-The turn grows with the square of the ramp time and falls with the inertia. The UI shows how far the rotor turned. A light rotor at high current can turn too far for any correction. Shorter ramps, less current, a braked or loaded rotor, or Locked Rotor help. When the rotor turned more than 30° electrical, Apply writes only the resistance and Ki.
+The turn grows with the square of the ramp time and falls with the inertia. The UI shows how far the rotor turned. A light rotor at high current can turn too far for any correction. Shorter ramps, less current, a braked or loaded rotor, or Locked rotor help. When the rotor turned more than 30° electrical, Apply writes only the resistance and Ki.
 
 ### Resistance
 
-The flux is the integral of v - R * i, so an error in R goes straight into it, most of all at low current. In the simulation a resistance 10 % off moved the inductance at zero current by 6 to 10 %, and 2 % off by 1 to 2 %. Measure Resistance uses the resistance of the motor as it is now, warm or cold.
+The flux is the integral of v - R * i, so an error in R goes straight into it, most of all at low current. In the simulation a resistance 10 % off moved the inductance at zero current by 6 to 10 %, and 2 % off by 1 to 2 %. Measure resistance uses the resistance of the motor as it is now, warm or cold.
 
 ### Repeats and Triangle Order
 
@@ -70,7 +74,7 @@ The CSV has the difference between the polarities on the q axis in each repeat, 
 
 For a rotor that turns too far, or to measure without the motion correction:
 
-1. Turn on Locked Rotor and press **Start**. The rotor is aligned once at the first position while it is still free, and held there with the align current for up to 60 s.
+1. Turn on Locked rotor and press **Start**. The rotor is aligned once at the first position while it is still free, and held there with the align current for up to 60 s.
 2. Lock the rotor without turning it. Any turn while locking turns the axes of every run, which mixes psi_q into psi_d.
 3. Press **Continue**. Every repeat runs at that position.
 
@@ -78,9 +82,9 @@ The rotor does not turn during the runs, so there is no motion correction, and t
 
 ## Buttons
 
-* **Start:** runs the measurement. With Locked Rotor it becomes Continue once the rotor is aligned, to press when it is locked.
+* **Start:** runs the measurement. With Locked rotor it becomes Continue once the rotor is aligned, to press when it is locked.
 * **Stop:** stops the measurement and releases the motor.
-* **Apply:** writes the measured motor configuration parameters and the fitted model to the controller, after a dialog that lists them with the values now, see Motor Configuration below.
+* **Apply:** writes the measured motor configuration parameters and the fitted model to the controller, after a sheet that lists them with the values now, see Motor Configuration below.
 * **Reload:** reads the motor configuration from the controller again and updates the table, the fit and the plots, as when VESC Tool reads it.
 * **Copy CSV:** copies everything to the clipboard:
   * all points, also without the motion correction as raw_psi_d and raw_psi_q
@@ -92,7 +96,7 @@ The rotor does not turn during the runs, so there is no motion correction, and t
 
 ## Plots
 
-The plots fill the rest of the window and can be scrolled to. Drag the grip below a plot to resize it, and double-click it to fit it to the window again.
+The note of each plot is below it.
 
 * **Flux Q:** the q axis flux against iq at a few levels of negative id, and dotted at the same levels of positive id, next to the line from the configured Lq. Saturation shows as the distance from the dashed line, cross saturation as the distance between the lines. The points at id = 0 show both polarities.
 * **Flux D:** the change of the d axis flux from the magnet flux against id at a few levels of iq, next to the line from the configured Ld.
@@ -108,9 +112,9 @@ How the plots are computed is under Analysis below.
 
 ## Motor Configuration
 
-After a run a table shows the measured motor configuration parameters next to the configured ones:
+After a run the Result section shows the measured motor configuration parameters next to the configured ones:
 
-* **Motor Resistance:** when Measure Resistance is on. The note gives the voltage over the current at the larger current, as the detection would measure it, and the voltage of the dead time that makes the difference.
+* **Motor Resistance:** when Measure resistance is on. The note gives the voltage over the current at the larger current, as the detection would measure it, and the voltage of the dead time that makes the difference.
 * **Motor Inductance and Inductance Difference:** (Ld + Lq) / 2 and Lq - Ld at zero current, as in the configuration. The motor detection measures them with short voltage pulses at a higher frequency, where eddy currents in the iron can make them lower than here.
 * **Current KP and KI:** L / tau and R / tau, as the detection sets them, with the time constant tau that the current controller has now, the configured L over Kp.
 * **Flux Linkage and Observer Gain:** not measured. At standstill the magnets induce no voltage, so the map only has the change of the flux with the current.
@@ -282,7 +286,7 @@ The library integrates the torque twice, from the measured current and flux. Tha
 
 #### Resistance Measurement
 
-Measure Resistance uses the measurement of the motor detection, the voltage at a DC current, at two currents: the larger of the align current and half of the current, within the motor current limit, and half of that. The slope between them is the resistance. The dead time adds a voltage that does not grow with the current, which the voltage over the current at one current, as the detection measures it, includes. When the measurement fails, by a fault or as the voltage does not grow with the current, nothing is run.
+Measure resistance uses the measurement of the motor detection, the voltage at a DC current, at two currents: the larger of the align current and half of the current, within the motor current limit, and half of that. The slope between them is the resistance. The dead time adds a voltage that does not grow with the current, which the voltage over the current at one current, as the detection measures it, includes. When the measurement fails, by a fault or as the voltage does not grow with the current, nothing is run.
 
 ### Analysis
 

@@ -1,15 +1,16 @@
-import QtQuick 2.15
-import QtQuick.Controls 2.15
-import QtQuick.Layouts 1.15
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Controls.Material
+import QtQuick.Layouts
 
 import Vedder.vesc.commands 1.0
 import Vedder.vesc.configparams 1.0
 import Vedder.vesc.utility 1.0
+import "qrc:/mobile"
 
 Item {
     id: container
     anchors.fill: parent
-    anchors.margins: 10
 
     property Commands mCommands: VescIf.commands()
     property ConfigParams mMcConf: VescIf.mcConfig()
@@ -24,6 +25,11 @@ Item {
     property var reps: []
     // The parameters that apply writes, from the last measurement
     property var configChanges: []
+    // [name, measured, configured] of the motor configuration, and the notes that go with them
+    property var configRows: []
+    property string configNote: ""
+    // What goes with the status of the run
+    property string statusDetail: ""
     // Rotor turn in degrees electrical above which the correction is too far off to apply Lq
     property real motionLimit: 30
     property bool running: false
@@ -31,35 +37,32 @@ Item {
     property bool waitLock: false
     property int lastSeq: 0
     property bool failed: false
-    property var plotColors: ["#4fc3f7", "#81c784", "#ffb74d", "#e57373", "#ba68c8", "#fff176", "#4db6ac", "#f06292"]
-    property string textColor: Utility.getAppHexColor("lightText")
+    readonly property bool landscape: width > height
+    readonly property color ink: Utility.getAppHexColor("titleText")
+    readonly property color muted: Utility.getAppHexColor("mutedText")
+    readonly property color textColor: Utility.getAppHexColor("normalText")
+    readonly property color card: Utility.getAppHexColor("cardBackground")
+    readonly property color cardEdge: Utility.getAppHexColor("lineStrong")
+    property var plotColors: ["plot_graph8", "plot_graph3", "plot_graph4", "plot_graph2", "plot_graph7", "plot_graph5",
+        "plot_graph6", "plot_graph10"].map(c => Utility.getAppHexColor(c))
 
-    // Shows its tip on hover and on press, as there is no hover on touch screens
-    component Label: Text {
-        property string tip
-        color: textColor
-        MouseArea { id: tipArea; anchors.fill: parent; hoverEnabled: true }
-        ToolTip.visible: tipArea.containsMouse || tipArea.pressed
-        ToolTip.text: tip
-        ToolTip.delay: 300
-    }
-
-    // Shows the tip of its label on hover as well
-    component Param: SpinBox {
-        property Label label
-        Layout.fillWidth: true
-        editable: true
-        // Off by default on some platforms
-        hoverEnabled: true
-        ToolTip.visible: hovered
-        ToolTip.text: label.tip
-        ToolTip.delay: 300
-    }
+    // The settings with what they do, for the help
+    readonly property var settingHelp: [
+        [qsTr("Current"), qsTr("Peak current of the triangles, at most 85 % of the motor current limits, as the current may run ahead of the ramps. The controller, the motor and the supply must deliver it for a few milliseconds.")],
+        [qsTr("D current"), qsTr("Largest d axis current, in both directions. The map, and the MTPA angle, only reach the negative d axis current that was measured. Negative d axis current works against the magnets, so stay within what the motor is rated for. 0 measures only the q axis.")],
+        [qsTr("Angles"), qsTr("Current angles from the q axis to the negative d axis, evenly spaced. Each is also measured in the opposite direction, which gives the positive d axis side of the map. More angles resolve the map better and take longer.")],
+        [qsTr("Ramp"), qsTr("Shortest time of each ramp from zero to the peak current, where 0 ramps as fast as the voltage allows. The torque turns the rotor by the square of this time. That is corrected for, but less well the more it turns, so keep it short.")],
+        [qsTr("Align current"), qsTr("Current that turns the d axis of the rotor to a known angle before each run. High enough to overcome friction and cogging.")],
+        [qsTr("Repeats"), qsTr("Runs at each angle that are averaged, each with the rotor at another position and aligned from the other side than the one before. An even number cancels the friction and, with the triangle order alternating, the errors that follow the order, and 4 or more the slots and the differences between the phases. One run takes about 1.5 seconds, most of it aligning the rotor.")],
+        [qsTr("Measure resistance"), qsTr("Measures the resistance before the run, from the voltage at two DC currents up to half of the current, and uses it in place of the one in the configuration. The flux is the integral of the voltage less the resistance times the current, so the resistance of the motor as it is now, warm or cold, makes the map more accurate.")],
+        [qsTr("Triangle order"), qsTr("Positive, negative, negative and positive, or negative, positive, positive and negative. The polarities of the q axis should give the same d axis flux, and on a rotor that turns during the run they differed with the order rather than the current, as the motion correction is only approximate. Alternating changes the order with each repeat, so that an even number of repeats cancels that.")],
+        [qsTr("Locked rotor"), qsTr("Aligns the rotor once while it is free and holds it there with the align current for up to 60 seconds, to lock it, and then runs every repeat at that position. The rotor does not turn during the runs then, so there is no motion correction and the ramps can be longer, but the repeats do not average over the rotor position.")]
+    ]
 
     Component.onCompleted: {
-        current.value = Math.round(mMcConf.getParamDouble("l_current_max") * 0.8)
-        currentD.value = Math.round(current.value * 0.7)
-        alignCurrent.value = Math.max(1, Math.round(current.value * 0.25))
+        current.realValue = Math.round(mMcConf.getParamDouble("l_current_max") * 0.8)
+        currentD.realValue = Math.round(current.realValue * 0.7)
+        alignCurrent.realValue = Math.max(1, Math.round(current.realValue * 0.25))
     }
 
     // The d axis current levels of the plots, as fractions of the largest that was measured
@@ -76,58 +79,43 @@ Item {
         return "id = " + (id > 0 ? "+" : "") + id.toFixed(0) + " A"
     }
 
-    // Scrolls when there is no room for the plot, such as in portrait on a phone
-    ScrollView {
-        id: scroll
+    component Hint: Text {
+        Layout.fillWidth: true
+        wrapMode: Text.WordWrap
+        color: container.muted
+        font.pixelSize: 12
+    }
+
+    GridLayout {
         anchors.fill: parent
-        contentWidth: availableWidth
-        // Nothing scrolls sideways, and the bar would cover the grip below the plot when scrolled to the bottom
-        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+        anchors.margins: 10
+        columns: container.landscape ? 2 : 1
+        rowSpacing: 10
+        columnSpacing: 14
 
         ColumnLayout {
-            width: scroll.availableWidth
-
-            GridLayout {
-                Layout.fillWidth: true
-                columns: container.width > 700 ? 4 : 2
-
-                Label { id: lbl1; text: "Current (A)"; tip: "Peak current of the triangles, at most 85 % of the motor current limits, as the current may run ahead of the ramps. The controller, the motor and the supply must deliver it for a few milliseconds." }
-                Param { label: lbl1; id: current; from: 1; to: 1000; value: 50 }
-                Label { id: lbl2; text: "D Current (A)"; tip: "Largest d axis current, in both directions. The map, and the MTPA angle, only reach the negative d axis current that was measured. Negative d axis current works against the magnets, so stay within what the motor is rated for. 0 measures only the q axis." }
-                Param { label: lbl2; id: currentD; from: 0; to: 1000; value: 30 }
-                Label { id: lbl6; text: "Angles"; tip: "Current angles from the q axis to the negative d axis, evenly spaced. Each is also measured in the opposite direction, which gives the positive d axis side of the map. More angles resolve the map better and take longer." }
-                Param { label: lbl6; id: angles; from: 2; to: 10; value: 7 }
-                Label { id: lbl3; text: "Ramp (ms)"; tip: "Shortest time of each ramp from zero to the peak current, where 0 ramps as fast as the voltage allows. The torque turns the rotor by the square of this time. That is corrected for, but less well the more it turns, so keep it short." }
-                Param {
-                    label: lbl3; id: rampMs; from: 0; to: 100; value: 0
-                    textFromValue: function(v) { return (v / 10).toFixed(1) }
-                    valueFromText: function(t) { return Math.round(parseFloat(t) * 10) }
-                }
-                Label { id: lbl4; text: "Align Current (A)"; tip: "Current that turns the d axis of the rotor to a known angle before each run. High enough to overcome friction and cogging." }
-                Param { label: lbl4; id: alignCurrent; from: 1; to: 1000; value: 10 }
-                Label { id: lbl5; text: "Repeats"; tip: "Runs at each angle that are averaged, each with the rotor at another position and aligned from the other side than the one before. An even number cancels the friction and, with the triangle order alternating, the errors that follow the order, and 4 or more the slots and the differences between the phases. One run takes about 1.5 seconds, most of it aligning the rotor." }
-                Param { label: lbl5; id: repeats; from: 1; to: 50; value: 5 }
-                Label { id: lbl7; text: "Measure Resistance"; tip: "Measures the resistance before the run, from the voltage at two DC currents up to half of the current, and uses it in place of the one in the configuration. The flux is the integral of the voltage less the resistance times the current, so the resistance of the motor as it is now, warm or cold, makes the map more accurate." }
-                CheckBox { id: measRes; checked: true }
-                Label { id: lbl8; text: "Triangle Order"; tip: "Positive, negative, negative and positive, or negative, positive, positive and negative. The polarities of the q axis should give the same d axis flux, and on a rotor that turns during the run they differed with the order rather than the current, as the motion correction is only approximate. Alternating changes the order with each repeat, so that an even number of repeats cancels that." }
-                ComboBox { id: triOrder; Layout.fillWidth: true; model: ["Alternating", "Positive First", "Negative First"] }
-                Label { id: lbl9; text: "Locked Rotor"; tip: "Aligns the rotor once while it is free and holds it there with the align current for up to 60 seconds, to lock it, and then runs every repeat at that position. The rotor does not turn during the runs then, so there is no motion correction and the ramps can be longer, but the repeats do not average over the rotor position." }
-                CheckBox { id: locked; checked: false }
-            }
+            Layout.fillWidth: true
+            Layout.fillHeight: container.landscape
+            Layout.preferredHeight: container.landscape ? -1 : Math.max(280, container.height * 0.55)
+            spacing: 8
 
             RowLayout {
                 Layout.fillWidth: true
+                spacing: 8
 
                 Button {
-                    Layout.fillWidth: true
-                    text: waitLock ? "Continue" : "Start"
+                    text: waitLock ? qsTr("Continue") : qsTr("Start")
+                    highlighted: enabled
                     enabled: !running || waitLock
                     onClicked: waitLock ? sendCode("(cont)") : start()
                 }
 
+                // As the stop of the Controls page
                 Button {
-                    Layout.fillWidth: true
-                    text: "Stop"
+                    text: qsTr("Stop")
+                    enabled: running
+                    Material.background: enabled ? Qt.darker(Utility.getAppHexColor("danger"), 1.2) : undefined
+                    Material.foreground: enabled ? Utility.getAppHexColor("white") : undefined
                     onClicked: {
                         if (fetchItem >= 0) {
                             setStatus("Stopped fetching the results")
@@ -140,142 +128,313 @@ Item {
                     }
                 }
 
-                Button {
+                Text {
+                    id: status
                     Layout.fillWidth: true
-                    text: "Apply"
-                    enabled: !running && configChanges.length > 0
-                    onClicked: applyDialog.open()
-                    hoverEnabled: true
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Writes the measured resistance, inductances, current controller gains and saturation model to the motor configuration"
-                    ToolTip.delay: 300
-                }
-
-                Button {
-                    Layout.fillWidth: true
-                    text: "Reload"
-                    enabled: !running
-                    onClicked: mCommands.getMcconf()
-                    hoverEnabled: true
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Reads the motor configuration from the controller again, for the table, the fit and the plots"
-                    ToolTip.delay: 300
-                }
-
-                Button {
-                    Layout.fillWidth: true
-                    text: "Copy CSV"
-                    enabled: points.length > 0
-                    onClicked: {
-                        clip.text = csv()
-                        clip.selectAll()
-                        clip.copy()
-                    }
+                    Layout.minimumWidth: 0
+                    elide: Text.ElideRight
+                    maximumLineCount: 2
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Ready")
+                    color: container.ink
+                    font.pixelSize: 15
+                    font.weight: Font.Medium
                 }
             }
 
-            Text {
-                id: status
-                Layout.fillWidth: true
-                color: textColor
-                wrapMode: Text.WordWrap
-                text: "The rotor is aligned with current and then pulsed with current triangles at angles from the q axis to the negative d axis, at standstill. " +
-                      "It must be free to turn a little for the alignment, and can be loaded or braked."
-            }
-
-            Text {
-                id: fitInfo
-                Layout.fillWidth: true
-                visible: text !== ""
-                color: textColor
-                wrapMode: Text.WordWrap
-            }
-
-            Text {
-                id: configInfo
-                Layout.fillWidth: true
-                visible: text !== ""
-                color: textColor
-                wrapMode: Text.WordWrap
-                textFormat: Text.RichText
-            }
-
-            TabBar {
+            SubgroupBar {
                 id: tabs
                 Layout.fillWidth: true
-                // The ComboBox below takes its place where the tabs do not fit, such as in portrait on a phone,
-                // where the bar would scroll with half of the tabs out of sight
-                visible: contentWidth <= scroll.availableWidth
-                property var names: ["Flux Q", "Flux D", "Inductance", "MTPA Angle", "MTPA Error", "Observer", "Observer Error", "Model", "Incremental"]
-                Repeater {
-                    model: tabs.names
-                    TabButton { text: modelData }
-                }
+                model: [qsTr("Flux Q"), qsTr("Flux D"), qsTr("Inductance"), qsTr("MTPA Angle"), qsTr("MTPA Error"),
+                    qsTr("Observer"), qsTr("Observer Error"), qsTr("Model"), qsTr("Incremental")]
                 onCurrentIndexChanged: plot.requestPaint()
             }
 
-            ComboBox {
+            Rectangle {
                 Layout.fillWidth: true
-                visible: !tabs.visible
-                model: tabs.names
-                currentIndex: tabs.currentIndex
-                onActivated: function(index) { tabs.currentIndex = index }
-            }
+                Layout.fillHeight: true
+                radius: 5
+                color: Utility.getAppHexColor("wellBackground")
+                border.color: Utility.getAppHexColor("line")
 
-            Canvas {
-                id: plot
-                Layout.fillWidth: true
-                // Fills the rest of the view, or most of it when the text above leaves little room, as it can be
-                // scrolled to. Dragging the grip below sets the height instead.
-                Layout.preferredHeight: plotHeight > 0 ? plotHeight : Math.max(300, 0.8 * scroll.availableHeight, scroll.availableHeight - y)
-                property real plotHeight: 0
-                onWidthChanged: requestPaint()
-                onHeightChanged: requestPaint()
-
-                onPaint: {
-                    var ctx = getContext("2d")
-                    ctx.reset()
-                    var p = plotData(tabs.currentIndex)
-                    drawPlot(ctx, width, height, p.series, p.xLabel, p.yLabel, p.note, p.fromZero)
-                }
-            }
-
-            Item {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 16
-
-                Rectangle {
-                    anchors.centerIn: parent
-                    width: 60
-                    height: 4
-                    radius: 2
-                    color: textColor
-                    opacity: gripArea.containsMouse || gripArea.pressed ? 0.8 : 0.4
-                }
-
-                MouseArea {
-                    id: gripArea
+                Canvas {
+                    id: plot
                     anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.SizeVerCursor
-                    // Keeps the scroll view from taking the drag as a flick on touch screens
-                    preventStealing: true
-                    property real y0
-                    property real h0
-                    // In the coordinates of the container, as the grip moves with the height it sets
-                    onPressed: function(m) {
-                        y0 = mapToItem(container, m.x, m.y).y
-                        h0 = plot.height
+                    anchors.margins: 6
+                    onWidthChanged: requestPaint()
+                    onHeightChanged: requestPaint()
+
+                    onPaint: {
+                        var ctx = getContext("2d")
+                        ctx.reset()
+                        var p = (points.length > 0 ? plotData(tabs.currentIndex) : {series: []})
+                        drawPlot(ctx, width, height, p.series, p.xLabel, p.yLabel, p.fromZero)
+                        plotNote.text = p.note || ""
                     }
-                    onPositionChanged: function(m) {
-                        if (pressed) {
-                            plot.plotHeight = Math.max(150, h0 + mapToItem(container, m.x, m.y).y - y0)
+                }
+            }
+
+            // Below the plot, as one line in it would be cut off on a phone
+            Text {
+                id: plotNote
+                Layout.fillWidth: true
+                visible: text !== ""
+                wrapMode: Text.WordWrap
+                color: container.muted
+                font.pixelSize: 12
+            }
+        }
+
+        ScrollView {
+            id: panel
+            Layout.fillWidth: !container.landscape
+            Layout.fillHeight: true
+            Layout.preferredWidth: container.landscape ? Math.min(400, container.width * 0.4) : -1
+            contentWidth: availableWidth
+            clip: true
+
+            ColumnLayout {
+                width: panel.availableWidth
+                spacing: 8
+
+                SectionHeader { Layout.topMargin: 0; text: qsTr("Measurement") }
+
+                Hint {
+                    text: qsTr("The rotor is aligned with current and then pulsed with current triangles at angles from " +
+                               "the q axis to the negative d axis, at standstill. It must be free to turn a little for " +
+                               "the alignment, and can be loaded or braked.")
+                    color: container.textColor
+                    font.pixelSize: 13
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 2
+                    columnSpacing: 10
+                    rowSpacing: 8
+                    uniformCellWidths: true
+                    enabled: !running
+
+                    LabeledSpinBox {
+                        id: current
+                        Layout.fillWidth: true
+                        label: qsTr("Current")
+                        decimals: 0
+                        realFrom: 1
+                        realTo: 1000
+                        realValue: 50
+                        suffix: " A"
+                    }
+
+                    LabeledSpinBox {
+                        id: currentD
+                        Layout.fillWidth: true
+                        label: qsTr("D current")
+                        decimals: 0
+                        realFrom: 0
+                        realTo: 1000
+                        realValue: 30
+                        suffix: " A"
+                    }
+
+                    LabeledSpinBox {
+                        id: angles
+                        Layout.fillWidth: true
+                        label: qsTr("Angles")
+                        decimals: 0
+                        realFrom: 2
+                        realTo: 10
+                        realValue: 7
+                    }
+
+                    LabeledSpinBox {
+                        id: rampMs
+                        Layout.fillWidth: true
+                        label: qsTr("Ramp")
+                        decimals: 1
+                        realFrom: 0
+                        realTo: 10
+                        realStepSize: 0.1
+                        realValue: 0
+                        suffix: " ms"
+                    }
+
+                    LabeledSpinBox {
+                        id: alignCurrent
+                        Layout.fillWidth: true
+                        label: qsTr("Align current")
+                        decimals: 0
+                        realFrom: 1
+                        realTo: 1000
+                        realValue: 10
+                        suffix: " A"
+                    }
+
+                    LabeledSpinBox {
+                        id: repeats
+                        Layout.fillWidth: true
+                        label: qsTr("Repeats")
+                        decimals: 0
+                        realFrom: 1
+                        realTo: 50
+                        realValue: 5
+                    }
+                }
+
+                Text {
+                    Layout.topMargin: 4
+                    text: qsTr("Triangle order")
+                    color: container.textColor
+                    font.pointSize: 11
+                }
+
+                SegmentedBar {
+                    id: triOrder
+                    Layout.fillWidth: true
+                    enabled: !running
+                    model: [qsTr("Alternating"), qsTr("Positive first"), qsTr("Negative first")]
+                    onActivated: function(index) { currentIndex = index }
+                }
+
+                Switch {
+                    id: measRes
+                    Layout.fillWidth: true
+                    enabled: !running
+                    checked: true
+                    text: qsTr("Measure resistance")
+                }
+
+                Switch {
+                    id: locked
+                    Layout.fillWidth: true
+                    enabled: !running
+                    text: qsTr("Locked rotor")
+                }
+
+                Button {
+                    Layout.alignment: Qt.AlignLeft
+                    text: qsTr("What the settings do")
+                    icon.source: "qrc" + Utility.getThemePath() + "icons/Help-96.png"
+                    flat: true
+                    onClicked: helpDialog.open()
+                }
+
+                SectionHeader {
+                    text: qsTr("Result")
+                    visible: statusDetail !== "" || fitInfo.text !== "" || configRows.length > 0
+                }
+
+                Hint {
+                    visible: text !== ""
+                    text: statusDetail
+                }
+
+                Text {
+                    id: fitInfo
+                    Layout.fillWidth: true
+                    visible: text !== ""
+                    wrapMode: Text.WordWrap
+                    color: container.textColor
+                    font.pixelSize: 13
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    visible: configRows.length > 0
+
+                    Item { Layout.fillWidth: true }
+
+                    Repeater {
+                        model: [qsTr("Measured"), qsTr("Configured")]
+
+                        Text {
+                            Layout.preferredWidth: 96
+                            horizontalAlignment: Text.AlignRight
+                            text: modelData
+                            color: container.muted
+                            font.pixelSize: 12
                         }
                     }
-                    onDoubleClicked: plot.plotHeight = 0
-                    ToolTip.visible: containsMouse && !pressed
-                    ToolTip.text: "Drag to resize the plot, double-click to fit it to the view again"
-                    ToolTip.delay: 500
+                }
+
+                Repeater {
+                    model: configRows
+
+                    RowLayout {
+                        Layout.fillWidth: true
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: modelData[0]
+                            wrapMode: Text.WordWrap
+                            color: container.textColor
+                            font.pixelSize: 13
+                        }
+
+                        Text {
+                            Layout.preferredWidth: 96
+                            horizontalAlignment: Text.AlignRight
+                            text: modelData[1]
+                            wrapMode: Text.WordWrap
+                            color: container.ink
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                        }
+
+                        Text {
+                            Layout.preferredWidth: 96
+                            horizontalAlignment: Text.AlignRight
+                            text: modelData[2]
+                            color: container.muted
+                            font.pixelSize: 13
+                        }
+                    }
+                }
+
+                Hint {
+                    visible: text !== ""
+                    text: configNote
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    columns: 3
+                    columnSpacing: 8
+                    uniformCellWidths: true
+
+                    Button {
+                        Layout.fillWidth: true
+                        text: qsTr("Apply")
+                        highlighted: enabled
+                        enabled: !running && configChanges.length > 0
+                        onClicked: applyDialog.open()
+                    }
+
+                    Button {
+                        Layout.fillWidth: true
+                        text: qsTr("Reload")
+                        enabled: !running
+                        onClicked: mCommands.getMcconf()
+                    }
+
+                    Button {
+                        Layout.fillWidth: true
+                        text: qsTr("Copy CSV")
+                        enabled: points.length > 0
+                        onClicked: {
+                            clip.text = csv()
+                            clip.selectAll()
+                            clip.copy()
+                        }
+                    }
+                }
+
+                Hint {
+                    text: qsTr("Apply writes the measured resistance, inductances, current controller gains and " +
+                               "saturation model to the motor configuration. Reload reads the motor configuration from " +
+                               "the controller again, for the table, the fit and the plots.")
                 }
             }
         }
@@ -283,25 +442,101 @@ Item {
 
     TextEdit { id: clip; visible: false }
 
-    Dialog {
-        id: applyDialog
-        title: "Write to the Motor Configuration"
-        modal: true
-        focus: true
-        width: Math.min(container.width - 20, 520)
-        x: (container.width - width) / 2
-        y: Math.max(0, (container.height - height) / 2)
-        standardButtons: Dialog.Ok | Dialog.Cancel
+    SheetDialog {
+        id: helpDialog
+        fullHeight: true
+        title: qsTr("Settings")
 
-        Text {
-            width: parent.width
-            color: textColor
-            wrapMode: Text.WordWrap
-            textFormat: Text.RichText
-            text: changesText(configChanges)
+        ScrollView {
+            id: helpScroll
+            anchors.fill: parent
+            contentWidth: availableWidth
+            clip: true
+
+            ColumnLayout {
+                width: helpScroll.availableWidth
+                spacing: 12
+
+                Repeater {
+                    model: container.settingHelp
+
+                    StepHint {
+                        title: modelData[0]
+                        hint: modelData[1]
+                    }
+                }
+            }
         }
+    }
 
+    SheetDialog {
+        id: applyDialog
+        title: qsTr("Write to the motor configuration")
+        rejectText: qsTr("Cancel")
+        acceptText: qsTr("Write")
         onAccepted: applyConfig(configChanges)
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 8
+
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(changeColumn.implicitHeight, 360)
+                contentWidth: availableWidth
+                clip: true
+
+                ColumnLayout {
+                    id: changeColumn
+                    width: parent.width
+                    spacing: 0
+
+                    Repeater {
+                        model: applyDialog.visible ? configChanges : []
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.minimumHeight: 40
+                            spacing: 8
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: mMcConf.getLongName(modelData[0]) || modelData[0]
+                                wrapMode: Text.Wrap
+                                color: Utility.getAppHexColor("lightText")
+                            }
+
+                            Text {
+                                text: changeValue(modelData, modelData[4] ? mMcConf.getParamInt(modelData[0]) :
+                                                                            mMcConf.getParamDouble(modelData[0]))
+                                font.strikeout: true
+                                color: Utility.getAppHexColor("disabledText")
+                            }
+
+                            Text {
+                                text: "→"
+                                color: Utility.getAppHexColor("disabledText")
+                            }
+
+                            Text {
+                                text: changeValue(modelData, modelData[1])
+                                font.weight: Font.Medium
+                                color: Utility.getAppHexColor("accentText")
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                Layout.bottomMargin: 8
+                text: applyDialog.visible ? changesNote() : ""
+                wrapMode: Text.WordWrap
+                color: Utility.getAppHexColor("normalText")
+                font.pointSize: 11
+            }
+        }
     }
 
     // Stop is sent again until the run reports that it ended, as a short link dropout can lose it
@@ -335,15 +570,17 @@ Item {
         reps = []
         configChanges = []
         fitInfo.text = ""
-        configInfo.text = ""
+        configRows = []
+        configNote = ""
+        statusDetail = ""
         running = true
         failed = false
         if (measRes.checked) {
             setStatus("Measuring the resistance")
         }
         plot.requestPaint()
-        sendCode("(start " + current.value + " " + currentD.value + " " + angles.value + " " +
-                 (rampMs.value / 10).toFixed(1) + " " + alignCurrent.value + " " + repeats.value + " " +
+        sendCode("(start " + current.realValue + " " + currentD.realValue + " " + angles.realValue + " " +
+                 rampMs.realValue.toFixed(1) + " " + alignCurrent.realValue + " " + repeats.realValue + " " +
                  (measRes.checked ? 1 : 0) + " " + [0, 1, -1][triOrder.currentIndex] + " " + (locked.checked ? 1 : 0) + " " +
                  mMcConf.getParamDouble("foc_dt_us").toFixed(3) + ")")
     }
@@ -1341,21 +1578,16 @@ Item {
         return list.filter(function(p) { return isFinite(p[1]) })
     }
 
-    function changesText(changes) {
-        var s = "<table cellpadding='3'><tr><th align='left'>Parameter</th><th align='right'>Now</th><th align='right'>New</th></tr>"
-        var val = function(p, x) {
-            if (p[4]) {
-                var names = mMcConf.getParamEnumNames(p[0]).filter(function(n, k) { return x & (1 << k) })
-                return names.length > 0 ? names.join(", ") : "None"
-            }
-            return (x * p[2]).toPrecision(4) + " " + p[3]
+    function changeValue(p, x) {
+        if (p[4]) {
+            var names = mMcConf.getParamEnumNames(p[0]).filter(function(n, k) { return x & (1 << k) })
+            return names.length > 0 ? names.join(", ") : "None"
         }
-        changes.forEach(function(p) {
-            var n = mMcConf.getLongName(p[0])
-            var now = p[4] ? mMcConf.getParamInt(p[0]) : mMcConf.getParamDouble(p[0])
-            s += "<tr><td>" + (n ? n : p[0]) + "</td><td align='right'>" + val(p, now) + "</td><td align='right'>" + val(p, p[1]) + "</td></tr>"
-        })
-        s += "</table><p>The motor configuration is written to the controller, as with the write button. The flux linkage " +
+        return (x * p[2]).toPrecision(4) + (p[3] ? " " + p[3] : "")
+    }
+
+    function changesNote() {
+        var s = "The motor configuration is written to the controller, as with the write button. The flux linkage " +
                 "and the other parameters stay as they are."
         if (fit && !mMcConf.hasParam("foc_sat_iq")) {
             s += " The firmware has no saturation model, which came with firmware 8.00."
@@ -1366,7 +1598,7 @@ Item {
                 s += " MTPA is off, so it does not use the model."
             }
         }
-        return s + "</p>"
+        return s
     }
 
     // Writes the measured parameters to the motor configuration, and the controller
@@ -1379,15 +1611,17 @@ Item {
             }
         })
         mCommands.setMcconf(true)
-        configInfo.text = configText(configParams(), fit)
+        showConfig(configParams(), fit)
         fitInfo.text = fitText(fit)
         plot.requestPaint()
         status.text = "Wrote " + changes.length + " parameters to the motor configuration"
     }
 
-    function configText(c, f) {
+    function showConfig(c, f) {
+        configRows = []
+        configNote = ""
         if (!resMeas && points.length === 0) {
-            return ""
+            return
         }
         var fmt = function(x, scale, unit) {
             return isFinite(x) ? (x * scale).toPrecision(4) + (unit ? " " + unit : "") : "–"
@@ -1423,12 +1657,7 @@ Item {
                 rows.push([name("foc_sat_ixx"), amps(sat.ixx), amps(conf("foc_sat_ixx"))])
             }
         }
-        var s = "<table cellpadding='3'><tr><th align='left'>Motor configuration</th><th align='right'>Measured</th>" +
-                "<th align='right'>Configured</th></tr>"
-        rows.forEach(function(r) {
-            s += "<tr><td>" + r[0] + "</td><td align='right'>" + r[1] + "</td><td align='right'>" + r[2] + "</td></tr>"
-        })
-        s += "</table>"
+        configRows = rows
 
         var notes = []
         if (isFinite(c.lq) || isFinite(c.ld)) {
@@ -1446,15 +1675,15 @@ Item {
         if (isFinite(c.tau)) {
             notes.push("Kp and Ki keep the time constant of the current controller now, " + (c.tau * 1e6).toFixed(0) + " µs.")
         }
-        return s + "<p>" + notes.join(" ") + "</p>"
+        configNote = notes.join(" ")
     }
 
     function setStatus(str) {
-        var s = str
+        var s = ""
         var meas = dirs.filter(function(d) { return d && d.target > 0 })
         if (info && meas.length > 0) {
             var reach = meas.map(function(d) { return d.peak / d.target })
-            s += ". Control loop " + (1e-3 / info.dt).toFixed(1) + " kHz, settling " + (info.settle * 1e3).toFixed(1) + " ms" +
+            s += "Control loop " + (1e-3 / info.dt).toFixed(1) + " kHz, settling " + (info.settle * 1e3).toFixed(1) + " ms" +
                     ", ramp " + (Math.max.apply(null, meas.map(function(d) { return d.ramp })) * 1e3).toFixed(2) + " ms" +
                     ", peaks " + (Math.min.apply(null, reach) * 100).toFixed(0) + " to " + (Math.max.apply(null, reach) * 100).toFixed(0) + " % of the targets"
             // The rotor turns with the torque during each run. That is corrected for, from how much the two
@@ -1475,8 +1704,10 @@ Item {
             if (Math.max.apply(null, meas.map(function(d) { return d.duty })) > 0.97) {
                 s += ". The ramps reached the voltage limit, make them longer"
             }
+            s += "."
         }
-        status.text = s
+        status.text = str
+        statusDetail = s
     }
 
     // Points along a line through the map: x from x0 to x1, and id and iq from x
@@ -1765,7 +1996,7 @@ Item {
         return s * (r < 1.5 ? 1 : r < 3.5 ? 2 : 5)
     }
 
-    function drawPlot(ctx, w, h, series, xLabel, yLabel, note, fromZero) {
+    function drawPlot(ctx, w, h, series, xLabel, yLabel, fromZero) {
         var x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity
         series.forEach(function(s) {
             (s.pts || []).forEach(function(p) {
@@ -1776,12 +2007,12 @@ Item {
             })
         })
 
-        ctx.fillStyle = textColor
-        ctx.strokeStyle = textColor
+        ctx.fillStyle = muted
         ctx.font = "12px sans-serif"
 
         if (!isFinite(x0)) {
-            ctx.fillText(running ? "Waiting for data..." : "No data", w / 2 - 40, h / 2)
+            ctx.textAlign = "center"
+            ctx.fillText(running ? qsTr("Waiting for data") : qsTr("Start a measurement to see the map"), w / 2, h / 2)
             return
         }
 
@@ -1795,25 +2026,25 @@ Item {
         x0 = Math.floor(x0 / xs) * xs; x1 = Math.ceil(x1 / xs) * xs
         y0 = Math.floor(y0 / ys) * ys; y1 = Math.ceil(y1 / ys) * ys
 
-        var l = 75, r = 10, t = 10, b = 50
+        var l = 75, r = 10, t = 10, b = 40
         var px = function(x) { return l + (x - x0) / (x1 - x0) * (w - l - r) }
         var py = function(y) { return h - b - (y - y0) / (y1 - y0) * (h - t - b) }
 
         // Grid and tick labels
-        ctx.globalAlpha = 0.2
+        ctx.lineWidth = 1
+        ctx.strokeStyle = Utility.getAppHexColor("line")
         ctx.beginPath()
         for (var x = x0; x <= x1 + xs / 2; x += xs) { ctx.moveTo(px(x), t); ctx.lineTo(px(x), h - b) }
         for (var y = y0; y <= y1 + ys / 2; y += ys) { ctx.moveTo(l, py(y)); ctx.lineTo(w - r, py(y)) }
         ctx.stroke()
-        ctx.globalAlpha = 1
-        var dec = function(s) { return Math.max(0, -Math.floor(Math.log(s) / Math.LN10)) }
+        // The steps add up to a little below zero, which would show as -0
+        var tick = function(v, s) { return (Math.abs(v) < s / 2 ? 0 : v).toFixed(Math.max(0, -Math.floor(Math.log(s) / Math.LN10))) }
         ctx.textAlign = "center"
-        for (x = x0; x <= x1 + xs / 2; x += xs) { ctx.fillText(x.toFixed(dec(xs)), px(x), h - b + 15) }
+        for (x = x0; x <= x1 + xs / 2; x += xs) { ctx.fillText(tick(x, xs), px(x), h - b + 15) }
         ctx.fillText(xLabel, l + (w - l - r) / 2, h - b + 32)
         ctx.textAlign = "right"
-        for (y = y0; y <= y1 + ys / 2; y += ys) { ctx.fillText(y.toFixed(dec(ys)), l - 5, py(y) + 4) }
+        for (y = y0; y <= y1 + ys / 2; y += ys) { ctx.fillText(tick(y, ys), l - 5, py(y) + 4) }
         ctx.textAlign = "left"
-        ctx.fillText(note, l, h - 4)
         ctx.save()
         ctx.textAlign = "center"
         ctx.translate(14, t + (h - t - b) / 2)
@@ -1854,10 +2085,12 @@ Item {
 
         // Legend
         var named = series.filter(function(s) { return s.name })
-        ctx.globalAlpha = 0.7
-        ctx.fillStyle = "#202020"
+        ctx.fillStyle = card
+        ctx.strokeStyle = cardEdge
+        ctx.lineWidth = 1
         ctx.fillRect(w - r - 198, t + 2, 196, named.length * 16 + 6)
-        ctx.globalAlpha = 1
+        ctx.strokeRect(w - r - 197.5, t + 2.5, 195, named.length * 16 + 5)
+        ctx.lineWidth = 2
         var ly = t + 14
         series.forEach(function(s) {
             if (s.name) {
@@ -1879,7 +2112,7 @@ Item {
                     ctx.arc(w - r - 174, ly - 4, 3, 0, 2 * Math.PI)
                     ctx.fill()
                 }
-                ctx.fillStyle = textColor
+                ctx.fillStyle = ink
                 ctx.fillText(s.name, w - r - 152, ly)
                 ly += 16
             }
@@ -2036,7 +2269,7 @@ Item {
         fit = fitModel()
         fitInfo.text = fitText(fit)
         var cp = configParams()
-        configInfo.text = configText(cp, fit)
+        showConfig(cp, fit)
         configChanges = changesFrom(cp, fit)
         plot.requestPaint()
     }
