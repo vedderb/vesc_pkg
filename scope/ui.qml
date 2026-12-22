@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import QtCore as Core
 
 import Vedder.vesc.commands 1.0
+import Vedder.vesc.configparams 1.0
 import Vedder.vesc.utility 1.0
 import "qrc:/mobile"
 
@@ -13,6 +14,7 @@ Item {
     anchors.fill: parent
 
     property Commands mCommands: VescIf.commands()
+    property ConfigParams mMcConf: VescIf.mcConfig()
     readonly property bool landscape: width > height
     readonly property var timeDivs: [0.2e-3, 0.5e-3, 1e-3, 2e-3, 5e-3, 10e-3, 20e-3, 50e-3, 100e-3, 200e-3]
     // The fixed scales of the ADC after auto, as the auto scale magnifies the noise of an input at rest
@@ -26,8 +28,10 @@ Item {
     // As the phases of the Sampled Data page, then for the input voltage, sin and cos
     readonly property var colors: ["plot_graph3", "plot_graph4", "plot_graph5", "plot_graph6", "plot_graph7"]
         .map(c => Utility.getAppHexColor(c))
-    // The position, then the channels of the ADC
-    readonly property var trigSources: [qsTr("Position"), "ADC 1", "ADC 2", "ADC 3", qsTr("Sin"), qsTr("Cos")]
+    // The trigger sources as the lib numbers them: the position, a fault and the channels
+    readonly property int srcPos: 255
+    readonly property int srcFault: 13
+    readonly property var trigSources: [srcPos, srcFault, 0, 1, 2, 6, 7, 8, 9, 10, 11]
     readonly property color ink: Utility.getAppHexColor("titleText")
     readonly property color muted: Utility.getAppHexColor("mutedText")
     readonly property color normal: Utility.getAppHexColor("normalText")
@@ -56,34 +60,55 @@ Item {
 
     // Not saved, so that the scope opens on the position, as on a level that the signal does not reach a
     // Normal trigger shows nothing
-    property int trigSrc: 0
+    property int trigSrc: srcPos
     property bool falling: false
+    readonly property bool levelTrig: trigSrc < channelNames.length
+    // The level of a trigger on a channel is in the unit of its plot and saved for each plot
+    readonly property string levelKey: ["levelCur", "levelVin", "level"][groupOf(trigSrc)]
+    readonly property var levelRange: {
+        var i = settings.raw ? 2048 : mMcConf.getParamDouble("l_abs_current_max")
+        return [[-i, i], [0, mMcConf.getParamDouble("l_max_vin")], [0, 3.3]][groupOf(trigSrc)]
+    }
+    readonly property real levelStep: nice((levelRange[1] - levelRange[0]) / 1000)
+    readonly property real trigLevel: levelTrig ? settings[levelKey] : 0
 
     // The line of the trigger level, shown while the level changes and faded out after
     property real levelLine: 0
 
     onHitChanged: plot.requestPaint()
     onLevelLineChanged: plot.requestPaint()
+    onTrigSrcChanged: showLevel()
+    onTrigLevelChanged: showLevel()
     onTCurChanged: plot.requestPaint()
     onVCurChanged: plot.requestPaint()
+
+    // The settings at first and after a reset
+    readonly property var defaults: ({
+        timeDiv: 2, points: 1, mode: 0, angle: 0, pre: 50,
+        // Currents of phase A, B and C, then their voltages
+        mask: 0x3F,
+        neutral: true, raw: false, linkUse: 80, dots: false, level: 1.65, levelCur: 0, levelVin: 0,
+        // 0.5 V/div, which shows the range of the ADC
+        adcScale: 3
+    })
 
     Core.Settings {
         id: settings
         category: "pkgOscilloscope"
-        property int timeDiv: 2
-        property int points: 1
-        property int mode: 0
-        property int angle: 0
-        property int pre: 50
-        // Currents of phase A, B and C, then their voltages
-        property int mask: 0x3F
-        property bool neutral: true
-        property bool raw: false
-        property int linkUse: 80
-        property bool dots: false
-        property real level: 1.65
-        // 0.5 V/div, which shows the range of the ADC
-        property int adcScale: 3
+        property int timeDiv: scope.defaults.timeDiv
+        property int points: scope.defaults.points
+        property int mode: scope.defaults.mode
+        property int angle: scope.defaults.angle
+        property int pre: scope.defaults.pre
+        property int mask: scope.defaults.mask
+        property bool neutral: scope.defaults.neutral
+        property bool raw: scope.defaults.raw
+        property int linkUse: scope.defaults.linkUse
+        property bool dots: scope.defaults.dots
+        property real level: scope.defaults.level
+        property real levelCur: scope.defaults.levelCur
+        property real levelVin: scope.defaults.levelVin
+        property int adcScale: scope.defaults.adcScale
     }
 
     Component.onDestruction: if (running) stop()
@@ -93,7 +118,7 @@ Item {
         seq = (seq + 1) & 0xFFFF
         pending = null
         pause.stop()
-        var b = new ArrayBuffer(20)
+        var b = new ArrayBuffer(24)
         var dv = new DataView(b)
         dv.setUint8(0, 0x4F) // O
         dv.setUint8(1, 0x52) // R
@@ -101,11 +126,13 @@ Item {
         dv.setUint16(4, pointCounts[settings.points])
         dv.setFloat32(6, timeDivs[settings.timeDiv] * 10)
         dv.setUint8(10, settings.mode)
-        dv.setFloat32(11, scope.trigSrc ? settings.level : settings.angle)
+        dv.setFloat32(11, levelTrig ? trigLevel : settings.angle)
         dv.setUint8(15, settings.pre)
         dv.setUint16(16, settings.mask)
-        dv.setUint8(18, (settings.neutral ? 1 : 0) | (settings.raw ? 2 : 0) | (scope.falling ? 4 : 0))
-        dv.setUint8(19, scope.trigSrc ? 6 + scope.trigSrc : 255)
+        dv.setUint8(18, (settings.neutral ? 1 : 0) | (settings.raw ? 2 : 0) | (falling && trigSrc !== srcFault ? 4 : 0))
+        dv.setUint8(19, trigSrc)
+        // The hysteresis that keeps the noise around the level from triggering
+        dv.setFloat32(20, levelTrig ? nice((levelRange[1] - levelRange[0]) / 200) : 0)
         mCommands.sendCustomAppData(b)
         watchdog.restart()
     }
@@ -236,6 +263,28 @@ Item {
         return c < 7 ? groupNames[groupOf(c)] + " " + channelNames[c] : c < 10 ? "ADC " + channelNames[c] : channelNames[c]
     }
 
+    // The settings, and the trigger, cursors and picked sample that are not saved
+    function reset() {
+        for (const k in defaults) {
+            settings[k] = defaults[k]
+        }
+        trigSrc = srcPos
+        falling = false
+        tCur = []
+        vCur = null
+        hit = null
+        changed()
+    }
+
+    // Also between the frames, such as while the scope waits for a level that the signal does not reach, with the
+    // level in view of the last frame
+    function showLevel() {
+        if (frame) {
+            rescale(frame)
+        }
+        plot.requestPaint()
+    }
+
     // A trigger setting goes with the next request, and at once while the lib waits for the trigger, which can be
     // for a level that the signal never reaches
     function retrigger() {
@@ -263,8 +312,8 @@ Item {
                 }
             }
             // Keeps the trigger level in view
-            if (g === 2 && trigSrc > 0) {
-                peak = Math.max(peak, settings.level)
+            if (levelTrig && g === groupOf(trigSrc)) {
+                peak = Math.max(peak, Math.abs(trigLevel))
             }
             var want = nice(Math.max(peak, 0.01) / (fromBottom(g) ? 7.5 : 3.75))
             if (want >= d[g] || ++s[g] > 4) {
@@ -742,9 +791,9 @@ Item {
                             ctx.closePath()
                             ctx.fill()
 
-                            // The level of a trigger on the ADC, at the right edge
-                            var yl = zero - settings.level * p.px
-                            if (scope.trigSrc > 0 && g === 2 && yl >= top && yl <= top + h) {
+                            // The level of a trigger on a channel, at the right edge
+                            var yl = zero - scope.trigLevel * p.px
+                            if (scope.levelTrig && g === scope.groupOf(scope.trigSrc) && yl >= top && yl <= top + h) {
                                 ctx.beginPath()
                                 ctx.moveTo(w, yl - 5)
                                 ctx.lineTo(w, yl + 5)
@@ -934,13 +983,14 @@ Item {
                 ComboBox {
                     Layout.fillWidth: true
                     enabled: settings.mode !== 2
-                    model: scope.trigSources
-                    currentIndex: scope.trigSrc
+                    model: scope.trigSources.map(s => s === scope.srcPos ? qsTr("Position") :
+                                                      s === scope.srcFault ? qsTr("Fault") : scope.nameOf(s))
+                    currentIndex: scope.trigSources.indexOf(scope.trigSrc)
                     onActivated: function(index) {
-                        scope.trigSrc = index
+                        scope.trigSrc = scope.trigSources[index]
                         // The level shows on the plot of the channel
-                        if (index > 0 && !(settings.mask & 1 << (6 + index))) {
-                            settings.mask |= 1 << (6 + index)
+                        if (scope.levelTrig && !(settings.mask & 1 << scope.trigSrc)) {
+                            settings.mask |= 1 << scope.trigSrc
                             scope.changed()
                         } else {
                             scope.retrigger()
@@ -950,8 +1000,9 @@ Item {
 
                 SegmentedBar {
                     Layout.fillWidth: true
+                    visible: scope.trigSrc !== scope.srcFault
                     enabled: settings.mode !== 2
-                    model: scope.trigSrc ? [qsTr("Rising"), qsTr("Falling")] : [qsTr("Forward"), qsTr("Backward")]
+                    model: scope.levelTrig ? [qsTr("Rising"), qsTr("Falling")] : [qsTr("Forward"), qsTr("Backward")]
                     currentIndex: scope.falling ? 1 : 0
                     onActivated: function(index) {
                         scope.falling = index === 1
@@ -961,7 +1012,7 @@ Item {
 
                 // Restarting the frame at each step of these would hold the plot while the slider moves
                 SliderRow {
-                    visible: scope.trigSrc === 0
+                    visible: scope.trigSrc === scope.srcPos
                     text: qsTr("Electrical angle")
                     unit: "°"
                     enabled: settings.mode !== 2
@@ -976,17 +1027,18 @@ Item {
                 }
 
                 SliderRow {
-                    visible: scope.trigSrc > 0
+                    visible: scope.levelTrig
                     text: qsTr("Level")
-                    unit: "V"
-                    decimals: 2
+                    unit: scope.groupOf(scope.trigSrc) > 0 ? "V" : settings.raw ? qsTr("counts") : "A"
+                    decimals: Math.max(0, -Math.floor(Math.log10(scope.levelStep)))
                     enabled: settings.mode !== 2
-                    from: 0
-                    to: 3.3
-                    stepSize: 0.05
-                    value: settings.level
+                    from: scope.levelRange[0]
+                    to: scope.levelRange[1]
+                    stepSize: scope.levelStep
+                    // Depends on the range, so that it is set again after the range that the slider clamps it to
+                    value: Math.min(Math.max(scope.trigLevel, from), to)
                     onMoved: {
-                        settings.level = value
+                        settings[scope.levelKey] = value
                         scope.retrigger()
                         levelFade.restart()
                     }
@@ -1024,6 +1076,13 @@ Item {
                     text: qsTr("Below 100 % the scope pauses after each frame, so that the link has room for other data.")
                     color: scope.muted
                     font.pixelSize: 12
+                }
+
+                Button {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 10
+                    text: qsTr("Reset to defaults")
+                    onClicked: scope.reset()
                 }
             }
         }

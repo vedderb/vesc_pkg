@@ -14,10 +14,9 @@ HEADER
 #define CH_NUM		12
 #define GRP_NUM		3
 #define CH_ADC		7
-// The trigger source that is not a channel
+// The trigger sources that are not channels
 #define SRC_POS		CH_NUM
-// Against the noise of the ADC, so that the trigger takes the edge and not the noise around the level
-#define ADC_HYST	0.02
+#define SRC_FAULT	(CH_NUM + 1)
 // The packets start with this byte and their type
 #define MAGIC		'O'
 
@@ -106,12 +105,19 @@ static void pwm_cb(void) {
 	} while (ch < end);
 
 	// How far past the level, so positive after the edge. The position is from the trigger angle, -180 to 180
-	// degrees.
-	float x = d->src == SRC_POS ? VESC_IF->foc_get_phase() - d->level : v[d->src] - d->level;
-	if (d->src == SRC_POS && x >= 180.0) {
-		x -= 360.0;
-	} else if (d->src == SRC_POS && x < -180.0) {
-		x += 360.0;
+	// degrees, and a fault steps from -1 to 1.
+	float x;
+	if (d->src == SRC_POS) {
+		x = VESC_IF->foc_get_phase() - d->level;
+		if (x >= 180.0) {
+			x -= 360.0;
+		} else if (x < -180.0) {
+			x += 360.0;
+		}
+	} else if (d->src == SRC_FAULT) {
+		x = VESC_IF->mc_get_fault() == FAULT_CODE_NONE ? -1.0 : 1.0;
+	} else {
+		x = v[d->src] - d->level;
 	}
 	if (d->falling) {
 		x = -x;
@@ -168,9 +174,10 @@ static float get_f32(const uint8_t *b) {
 	return v.f;
 }
 
-// Request: seq, samples, span in seconds, mode, trigger level, pre-trigger percent, channel mask, options and
-// trigger source. The level is the angle for the position. The options are voltages from neutral, raw currents
-// and the falling edge, or backwards for the position. The span sets the decimation, and with it the number of
+// Request: seq, samples, span in seconds, mode, trigger level, pre-trigger percent, channel mask, options, trigger
+// source and the hysteresis of the level. The level is the angle for the position. The hysteresis keeps the noise
+// around the level from triggering. The options are voltages from neutral, raw currents and the falling edge, or
+// backwards for the position. The span sets the decimation, and with it the number of
 // samples up to the requested.
 static void arm(data *d, const uint8_t *b) {
 	const int mask = get_u16(b + 14) & ((1 << CH_NUM) - 1);
@@ -206,9 +213,9 @@ static void arm(data *d, const uint8_t *b) {
 		d->decim = decim;
 		d->mode = b[8];
 		d->level = get_f32(b + 9);
-		d->src = b[17] < CH_NUM ? b[17] : SRC_POS;
+		d->src = b[17] <= SRC_FAULT ? b[17] : SRC_POS;
 		d->falling = b[16] & 4;
-		d->hyst = d->src == SRC_POS ? 0.0 : ADC_HYST;
+		d->hyst = get_f32(b + 18);
 		d->low = false;
 		d->mask = mask;
 		d->nch = 0;
@@ -306,7 +313,7 @@ static int put_chunk(data *d, int *first) {
 
 static void app_data(unsigned char *b, unsigned int len) {
 	data *d = (data*)ARG;
-	if (len >= 20 && b[0] == MAGIC && b[1] == 'R') {
+	if (len >= 24 && b[0] == MAGIC && b[1] == 'R') {
 		arm(d, b + 2);
 	} else if (len >= 2 && b[0] == MAGIC && b[1] == 'S') {
 		disarm(d);
