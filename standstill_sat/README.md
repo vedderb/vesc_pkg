@@ -128,7 +128,7 @@ Apply writes only what was measured:
 
 The Current Controller Kp bit, the flux linkage, the MTPA mode and the other parameters stay as they are. When the rotor turned more than 30° electrical, Apply writes only the resistance and Ki, as the motion correction is then too far off for the q axis and can even put Lq below Ld.
 
-The pole pairs need rotation and are not measured. The fitted model has its own Lq0 and Ld0, the best fit over all currents, which can differ from the values at zero current.
+The pole pairs need rotation and are not measured. The fitted model uses the Lq0 and Ld0 that Apply writes, those at zero current, or the configured ones when they were not measured, as the firmware takes them from the motor inductance and its difference.
 
 ## Saturation Model
 
