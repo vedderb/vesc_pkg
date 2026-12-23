@@ -187,7 +187,7 @@ The package shows the angle where it settles, and the torque that it loses on th
 The summary under the status gives:
 
 * Lq0 and Ld0 of the model against the inductances at zero current.
-* The largest errors of the model at the measured points with id <= 0, the side that the firmware runs on and that the model is fitted to.
+* The largest errors of the model at the measured points with id <= 0, the side that the firmware runs on, in bins with all runs. The model is fitted to those.
 * How much torque the firmware MTPA with the model loses on the map, and the observer angle error with the inductance of the model along that MTPA path.
 * How close the incremental inductances of the model are to those of the map along that path.
 * The bandwidth of the current controllers on the map with Kp of each axis from the incremental inductances of the model, next to that with the same Kp for both axes. That is the Current Controller Kp bit of the saturation compensation, which Apply does not change.
@@ -313,7 +313,9 @@ Each is the slope at zero of a cubic through zero, fitted to the flux on its axi
 
 #### Model Fit
 
-The fit is least squares of psi_d and psi_q at the points with id <= 0 by Levenberg-Marquardt, from three starts. It runs a part at a time, so the UI stays responsive. The flux linkage only scales it, and the configured inductances count only when those at zero current were not measured, so it does not run again when the configuration changes. Constraints keep the model safe where the firmware uses it:
+The fit is least squares of psi_d and psi_q at the points with id <= 0 by Levenberg-Marquardt, from three starts. It runs a part at a time, so the UI stays responsive. The flux linkage only scales it, and the configured inductances count only when those at zero current were not measured, so it does not run again when the configuration changes. Bins that not every run of their angle and polarity filled are left out. A run fills a bin when both of its triangles of that polarity cross it, rising and falling. The flux differs between the runs, with the position and the motion of the rotor, so their average jumps, and the false slope there held the d axis inductance of the whole model at down to 40 % of the measured one on one motor.
+
+Constraints keep the model safe where the firmware uses it:
 
 * With gain scheduling, Kp of each axis follows the incremental inductance of the model. Along each measured ray that stays below 1.1 times the slope of the measured flux plus twice its standard error, which comes from the noise between neighbouring bins, as a higher Kp than the motor has can make the current controllers unstable.
 * Out to 1.5 times the measured current, with id from -1.5 to 0.5 times it, the denominators stay above 0.35, the incremental inductances above 3 % of Ld0 and 2 % of Lq0 and the inductance matrix positive definite, so the observer, MTPA and the current controllers never see a flux that turns back. A finer grid checks that at the end, and the fit runs again with the points that fail.

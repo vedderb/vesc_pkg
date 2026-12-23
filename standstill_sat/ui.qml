@@ -723,6 +723,12 @@ Item {
         return points.filter(function(p) { return p.dir === dir && p.pol === pol }).sort(function(a, b) { return a.bin - b.bin })
     }
 
+    // Whether point p has all runs of its branch. The flux differs between the runs, with the position and the
+    // motion of the rotor, so where some did not fill the bin the average jumps, by 0.7 mWb on one motor.
+    function hasAllRuns(p) {
+        return branch(p.dir, p.pol).every(function(q) { return q.n <= p.n })
+    }
+
     // Index of the measured angle closest to a, or -1
     function dirAt(a) {
         for (var j = 0; j < dirs.length; j++) {
@@ -748,12 +754,13 @@ Item {
      * as the cross current turns them too, by up to 17 degrees on a rotor that turned 36 degrees, where the
      * spacing of their rays gave half the move. A neighbour that stops at a lower current is extended, as
      * otherwise the top bins kept the flux of the angle they were measured at and moved the MTPA angle at the
-     * top of the map by 3 degrees.
+     * top of the map by 3 degrees. From the points list, or all of them without it.
      */
-    function buildRays(minRuns) {
-        var nMin = Math.min(minRuns || 1, points.reduce(function(s, p) { return Math.max(s, p.n) }, 1))
+    function buildRays(minRuns, list) {
+        var from = list || points
+        var nMin = Math.min(minRuns || 1, from.reduce(function(s, p) { return Math.max(s, p.n) }, 1))
         var byAngle = {}
-        points.forEach(function(p) {
+        from.forEach(function(p) {
             var dir = dirs[p.dir]
             if (!dir || p.n < nMin) {
                 return
@@ -1478,7 +1485,9 @@ Item {
      * so that the UI stays responsive. The points at id <= 0, where the firmware runs, with the negative
      * polarity mirrored to positive iq, and the rays of buildRays there. The inductances at zero current, which
      * apply writes, hold Kp, or the configured ones when they were not measured. The fit has its own Lq0 and Ld0,
-     * the best over all currents. Without the d axis only Lq0, the floor and Iq are fitted.
+     * the best over all currents. Without the d axis only Lq0, the floor and Iq are fitted. Bins without all runs
+     * are left out, as a jump in the flux gives a false slope there, which the Kp constraint would hold the whole
+     * model below.
      */
     function startFit() {
         fitTimer.stop()
@@ -1490,7 +1499,8 @@ Item {
         var measured = isFinite(c.lq) && isFinite(c.ld)
         var useD = ext.dMax > 0.05 * ext.iMax
         var pts = [], flux = 0
-        points.forEach(function(p) {
+        var full = points.filter(hasAllRuns)
+        full.forEach(function(p) {
             var dir = dirs[p.dir]
             if (dir && (p.id <= 0 || dir.angle === 0)) {
                 var sgn = p.iq < 0 ? -1 : 1
@@ -1498,7 +1508,7 @@ Item {
                 flux = Math.max(flux, Math.sqrt(p.psiD * p.psiD + p.psiQ * p.psiQ))
             }
         })
-        var rays = buildRays().filter(function(r) { return r.angle >= 0 && (useD || r.angle === 0) })
+        var rays = buildRays(1, full).filter(function(r) { return r.angle >= 0 && (useD || r.angle === 0) })
         // The flux linkage only scales the fit
         var job = satFitStart(pts, rays, m.lambda > 0 ? m.lambda : flux, measured ? c.lq : m.lq, measured ? c.ld : m.ld, !useD)
         if (job) {
@@ -1548,15 +1558,15 @@ Item {
         var ext = extent()
         var m = motor()
 
-        // The largest errors of the model at the points, against the largest flux change. Only at id <= 0, which
-        // it was fitted to.
+        // The largest errors of the model at the points, against the largest flux change. Only at id <= 0 and
+        // in bins with all runs, which it was fitted to.
         var errQ = 0, errD = 0, ref = 0
         points.forEach(function(p) {
             if (!dirs[p.dir]) {
                 return
             }
             var mp = modelAt(f, p.id, p.iq)
-            if (p.id <= 0 || dirs[p.dir].angle === 0) {
+            if ((p.id <= 0 || dirs[p.dir].angle === 0) && hasAllRuns(p)) {
                 errQ = Math.max(errQ, Math.abs(mp[1] - p.psiQ))
                 errD = Math.max(errD, Math.abs(mp[0] - p.psiD))
             }
