@@ -2225,15 +2225,40 @@ Item {
         })
         ctx.setLineDash([])
 
-        // Legend
-        var named = series.filter(function(s) { return s.name })
+        // Legend, in the corner where it covers the least of the series, and see-through as all corners can be taken
+        var lw = 196, lh = series.filter(function(s) { return s.name }).length * 16 + 6
+        var covered = function(c) {
+            var n = 0
+            series.forEach(function(s) {
+                var pts = s.pts.filter(function(p) { return isFinite(p[0]) && isFinite(p[1]) })
+                .map(function(p) { return [px(p[0]) - c[0], py(p[1]) - c[1]] })
+                pts.forEach(function(p, i) {
+                    // Every 5 pixels to the next point, as a line can cross the legend without a point in it
+                    var q = (s.line || s.fill) && pts[i + 1] || p
+                    var dx = q[0] - p[0], dy = q[1] - p[1]
+                    var steps = Math.ceil(Math.sqrt(dx * dx + dy * dy) / 5) || 1
+                    for (var k = 0; k < steps; k++) {
+                        var x = p[0] + dx * k / steps, y = p[1] + dy * k / steps
+                        n += x > 0 && x < lw && y > 0 && y < lh ? 1 : 0
+                    }
+                })
+            })
+            return n
+        }
+        var right = w - r - lw - 2, bottom = h - b - lh - 2
+        var corners = [[right, t + 2], [l + 2, t + 2], [right, bottom], [l + 2, bottom]]
+        var counts = corners.map(covered)
+        var corner = corners[counts.indexOf(Math.min.apply(null, counts))]
+        var lx = corner[0], ly = corner[1]
         ctx.fillStyle = card
         ctx.strokeStyle = cardEdge
         ctx.lineWidth = 1
-        ctx.fillRect(w - r - 198, t + 2, 196, named.length * 16 + 6)
-        ctx.strokeRect(w - r - 197.5, t + 2.5, 195, named.length * 16 + 5)
+        ctx.globalAlpha = 0.6
+        ctx.fillRect(lx, ly, lw, lh)
+        ctx.globalAlpha = 1
+        ctx.strokeRect(lx + 0.5, ly + 0.5, lw - 1, lh - 1)
         ctx.lineWidth = 2
-        var ly = t + 14
+        ly += 12
         series.forEach(function(s) {
             if (s.name) {
                 // A sample of the line in its dash, or a dot for points without a line. The dash scales with the
@@ -2243,19 +2268,19 @@ Item {
                 ctx.beginPath()
                 if (s.line) {
                     ctx.setLineDash(s.dot ? [2, 3] : (s.dash ? [6, 4] : []))
-                    ctx.moveTo(w - r - 190, ly - 4)
-                    ctx.lineTo(w - r - 158, ly - 4)
+                    ctx.moveTo(lx + 8, ly - 4)
+                    ctx.lineTo(lx + 40, ly - 4)
                     ctx.stroke()
                 } else if (s.fill) {
                     ctx.globalAlpha = 0.25
-                    ctx.fillRect(w - r - 190, ly - 9, 32, 10)
+                    ctx.fillRect(lx + 8, ly - 9, 32, 10)
                     ctx.globalAlpha = 1
                 } else {
-                    ctx.arc(w - r - 174, ly - 4, 3, 0, 2 * Math.PI)
+                    ctx.arc(lx + 24, ly - 4, 3, 0, 2 * Math.PI)
                     ctx.fill()
                 }
                 ctx.fillStyle = ink
-                ctx.fillText(s.name, w - r - 152, ly)
+                ctx.fillText(s.name, lx + 46, ly)
                 ly += 16
             }
         })
