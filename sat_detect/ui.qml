@@ -32,8 +32,9 @@ Item {
     property var res: null
     property var pts: []
     property var configChanges: []
-    // The saturation model fitted to the points, see fitSat
+    // The saturation model fitted to the points, see fitSat, and what MTPA gains with it, see mtpaGain
     property var satFit: null
+    property var mtpaFit: null
     // [name, measured, configured] of the last calibration, and what goes with them
     property var resultRows: []
     property string resultNote: ""
@@ -48,6 +49,10 @@ Item {
     readonly property int sensorModeLcHfi: 10
     readonly property int observerFlux: 4
     readonly property int ccDecouplingCrossBemf: 3
+    readonly property int mtpaIqMeasured: 1
+    // The torque that MTPA with the measured model has to gain over the same current on the q axis for Apply to turn
+    // it on, see mtpaGain. At the same torque that saves about twice as much of the copper loss.
+    readonly property real mtpaGainMin: 0.01
 
     property var codes: [
         "Done",
@@ -683,6 +688,7 @@ Item {
         pts = []
         configChanges = []
         satFit = null
+        mtpaFit = null
         resultRows = []
         resultNote = ""
         tryNow = 0
@@ -973,6 +979,110 @@ Item {
         return [ldAt(f, id) * id + crossD(f, psiQ, iq, id), psiQ]
     }
 
+    /*
+     * The incremental inductances of the model at id and iq, the change of the flux with the current, as
+     * foc_sat_update computes them for MTPA. ldq is d psi-q / d id. Where a denominator is limited the
+     * inductance is constant.
+     */
+    function incModelAt(f, id, iq) {
+        var u = kneeCurrent(f.ik, iq) + f.ik
+        // The id terms of dq are id * xId, and their change with id is cross
+        var xId = f.ixInv + id * f.ixxInv2, cross = xId + id * f.ixxInv2
+        var dq = 1 + (u - f.ik) * f.iqInv + id * xId
+        var dd = 1 + id * f.idInv
+        var lq = f.lq0 / Math.max(dq, 0.5), ld = f.ld0 / Math.max(dd, 0.5)
+        var qLin = dq > 0.5
+        var knee = f.ik > 0 ? f.ik * (u - f.ik) * f.iqInv / u : 0
+        var dlq = qLin ? -lq * cross / dq : 0
+        var psiQ = lq * iq
+        return {lqq: qLin ? lq * (1 + id * xId - knee) / dq : lq, ldq: iq * dlq,
+                ldd: (dd > 0.5 ? ld / dd : ld) - iq * iq * (2 * lq + f.lq0) * cross / (4 * f.lq0) * dlq -
+                     2 * f.ixxInv2 * psiQ * (psiQ + f.lq0 * iq) / (4 * f.lq0)}
+    }
+
+    /*
+     * The d current of the maximum torque at current i, as mcpwm_foc.c solves
+     * (Lq - Ldd) * iq^2 + (Ld - Lqq) * id^2 + 2 * Ldq * id * iq + (lambda - psi_x) * id = 0 with a = Lq - Ldd,
+     * b = Lqq - Ld and lambda the flux linkage - psi_x + 2 * Ldq * iq, limited to 0.9 of the current as there.
+     */
+    function mtpaFormula(lambda, a, b, i) {
+        var rootSum = lambda + Math.sqrt(Math.max(lambda * lambda + 4 * (a + b) * a * i * i, 0))
+        var id = rootSum > 1e-9 ? -2 * a * i * i / rootSum : 0
+        return Math.max(-0.9 * i, Math.min(0.9 * i, id))
+    }
+
+    /*
+     * The d current where the firmware MTPA settles at current i with model f and flux linkage lambda: it
+     * solves mtpaFormula every control cycle with the inductances of the model at the measured currents. That
+     * is iterated to here, halfway each step, as at high current the formula can overshoot. The current rises
+     * over the first steps, as at full current from id = 0 the formula can have no solution on a strongly
+     * saturated motor. As Standstill Saturation does it, where it matches the maximum of the torque of the model.
+     */
+    function mtpaId(f, lambda, i) {
+        var id = 0
+        for (var k = 0; k < 100; k++) {
+            var ik = i * Math.min((k + 1) / 20, 1)
+            var iq = Math.sqrt(Math.max(ik * ik - id * id, 0))
+            var lq = lqAt(f, id, iq), inc = incModelAt(f, id, iq)
+            var l = lambda + crossD(f, lq * iq, iq, id) + 2 * inc.ldq * iq
+            var next = 0.5 * (id + mtpaFormula(l, lq - inc.ldd, inc.lqq - ldAt(f, id), ik))
+            var done = k >= 19 && Math.abs(next - id) < 1e-4 * i
+            id = next
+            if (done) {
+                break
+            }
+        }
+        return id
+    }
+
+    // The torque of model f at id and iq over 1.5 times the pole pairs
+    function modelTorque(f, lambda, id, iq) {
+        var m = modelAt(f, id, iq)
+        return (lambda + m[0]) * iq - m[1] * id
+    }
+
+    /*
+     * What MTPA gains with model f: the torque where the firmware MTPA settles over that of the same current on
+     * the q axis, at currents up to the peak of the q axis and the 45° ray. The largest gain, with its current
+     * and the angle of the current from the q axis in degrees. Only negative id counts, as the rays measured no
+     * positive id. Where Lq has saturated below Ld the model puts MTPA at positive id, with a gain that it
+     * extrapolates.
+     */
+    function mtpaGain(f) {
+        var lambda = mMcConf.getParamDouble("foc_motor_flux_linkage")
+        var top = Math.min(res.peaks[0], res.peaks[1])
+        var best = {gain: 0, i: 0, angle: 0}
+        for (var n = 2; lambda > 0 && n <= 20; n++) {
+            var i = top * n / 20
+            var id = mtpaId(f, lambda, i)
+            var t0 = modelTorque(f, lambda, 0, i)
+            var gain = id < 0 && t0 > 0 ? modelTorque(f, lambda, id, Math.sqrt(i * i - id * id)) / t0 - 1 : 0
+            if (gain > best.gain) {
+                best = {gain: gain, i: i, angle: Math.asin(-id / i) * 180 / Math.PI}
+            }
+        }
+        return best
+    }
+
+    function mtpaOn() {
+        return mtpaFit !== null && mtpaFit.gain >= mtpaGainMin && mMcConf.hasParam("foc_mtpa_mode")
+    }
+
+    function mtpaName(mode) {
+        return mMcConf.getParamEnumNames("foc_mtpa_mode")[mode] || String(mode)
+    }
+
+    function mtpaText(g) {
+        var pct = function(x) { return (x * 100).toFixed(1) + " %" }
+        if (mtpaOn()) {
+            return "MTPA with the measured model gives up to " + pct(g.gain) + " more torque than the same current on the q axis, at " +
+                    g.i.toFixed(0) + " A and " + g.angle.toFixed(1) + "° towards negative id, so " +
+                    (mMcConf.getParamEnum("foc_mtpa_mode") !== 0 ? "it stays on." : "Apply turns it on.")
+        }
+        return "MTPA with the measured model gives " + (pct(g.gain) !== pct(0) ? "up to " + pct(g.gain) : "no") + " more torque at negative id" +
+                " than the same current on the q axis, below the " + pct(mtpaGainMin) + " at which Apply turns it on, so it stays as it is."
+    }
+
     function satBits() {
         return mMcConf.hasParam("foc_sat_comp_mode") ? mMcConf.getParamInt("foc_sat_comp_mode") : 0
     }
@@ -1221,7 +1331,7 @@ Item {
             var now = function(n) { return mMcConf.getParamDouble(n) }
             var l = 0.5 * (satFit.lq0 + satFit.ld0)
             // Keep the time constant L / Kp of the current controller, as the motor detection sets it
-            return [
+            var list = [
                 ["foc_motor_l", l, "µH", 2, false, now("foc_motor_l")],
                 ["foc_motor_ld_lq_diff", satFit.lq0 - satFit.ld0, "µH", 2, false, now("foc_motor_ld_lq_diff")],
                 ["foc_current_kp", now("foc_current_kp") * l / now("foc_motor_l"), "", 4, false, now("foc_current_kp")],
@@ -1232,6 +1342,11 @@ Item {
                 ["foc_sat_ixx", sp.ixx, "A", 1, false, now("foc_sat_ixx")],
                 ["foc_sat_comp_mode", satBits() | satCompModel, "", 0, true, satBits()]
             ]
+            // MTPA then runs with the model
+            if (mtpaOn()) {
+                list.push(["foc_mtpa_mode", mtpaIqMeasured, "", 0, true, mMcConf.getParamEnum("foc_mtpa_mode")])
+            }
+            return list
         }
         if (op === opFlux) {
             var r = mMcConf.getParamDouble("foc_motor_r")
@@ -1268,7 +1383,7 @@ Item {
 
     function shown(p, v) {
         return p[0] === "foc_motor_r" ? (v * 1e3).toFixed(2) : p[2] === "µH" ? (v * 1e6).toFixed(p[3]) :
-                p[0] === "foc_sat_comp_mode" ? satNames(v) : Number(v).toFixed(p[3])
+                p[0] === "foc_sat_comp_mode" ? satNames(v) : p[0] === "foc_mtpa_mode" ? mtpaName(v) : Number(v).toFixed(p[3])
     }
 
 
@@ -1337,6 +1452,7 @@ Item {
 
     function updateTable() {
         satFit = op === opSat && res && res.code === 0 ? fitSat() : null
+        mtpaFit = satFit ? mtpaGain(satFit) : null
         configChanges = changesFrom()
         plot.requestPaint()
         resultRows = []
@@ -1360,6 +1476,10 @@ Item {
             rows.push(row("Ix (A)", amps(sp && sp.ix), cfg("foc_sat_ix")))
             rows.push(row("Ixx (A)", amps(sp && sp.ixx), cfg("foc_sat_ixx")))
             rows.push(row("Used for", sp ? satNames(satBits() | satCompModel) : "", satNames(satBits())))
+            var mtpaKnown = mMcConf.hasParam("foc_mtpa_mode")
+            if (mtpaKnown) {
+                rows.push(row("MTPA", mtpaOn() ? "On" : "", mMcConf.getParamEnum("foc_mtpa_mode") !== 0 ? "On" : "Off"))
+            }
             var pct = function(x) { return (x * 100).toFixed(1) + " %" }
             if (res.code === 0) {
                 s += "Peak currents " + res.peaks.map(function(x) { return x.toFixed(0) }).join(", ") + " A and ramps of " +
@@ -1367,7 +1487,8 @@ Item {
                         " The rotor turned up to " + res.motion.toFixed(1) + "° during a ray, which is corrected." +
                         " Largest flux error at the points: " + (satFit ? pct(satError(satFit)) + " with the measured model, " : "") +
                         pct(satError(configSat())) + " with the configured one." +
-                        (satFit ? "" : " The points did not fit the model.")
+                        (satFit ? "" : " The points did not fit the model.") +
+                        (mtpaFit && mtpaKnown ? " " + mtpaText(mtpaFit) : "")
             }
             s += limitText(res)
         } else if (op === opFlux) {
