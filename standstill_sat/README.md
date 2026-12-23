@@ -182,15 +182,14 @@ from the model at the measured id and iq and the configured flux linkage. Throug
 
 The package shows the angle where it settles, and the torque that it loses on the map.
 
-### Fit Summary
+### Result Text
 
-The summary under the status gives:
+The Result section gives:
 
-* Lq0 and Ld0 of the model against the inductances at zero current.
-* The largest errors of the model at the measured points with id <= 0, the side that the firmware runs on, in bins with all runs. The model is fitted to those.
-* How much torque the firmware MTPA with the model loses on the map, and the observer angle error with the inductance of the model along that MTPA path.
-* How close the incremental inductances of the model are to those of the map along that path.
-* The bandwidth of the current controllers on the map with Kp of each axis from the incremental inductances of the model, next to that with the same Kp for both axes. That is the Current Controller Kp bit of the saturation compensation, which Apply does not change.
+* The ramp time and how far the rotor turned and swung, in electrical degrees, with a warning when the turn or the voltage limit makes the map less accurate.
+* The largest errors of the model, of the largest flux change, at the points that it is fitted to: those with id <= 0, the side that the firmware runs on, in bins with all runs.
+
+What else follows from the fit is in the plots and the table: MTPA Error has the torque that the firmware MTPA loses with the model, Observer Error the angle error of the observer with it, and Incremental its incremental inductances.
 
 ## How It Works
 

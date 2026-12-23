@@ -1513,7 +1513,6 @@ Item {
         var job = satFitStart(pts, rays, m.lambda > 0 ? m.lambda : flux, measured ? c.lq : m.lq, measured ? c.ld : m.ld, !useD)
         if (job) {
             job.useD = useD
-            job.l0Measured = measured
             fitJob = job
             fitProgress = 0
             fitTimer.start()
@@ -1542,7 +1541,7 @@ Item {
                 stop()
                 var r = fitJob.result
                 if (r) {
-                    fitBase = {i: r.i, lambda: r.lambda, p: r.p, useD: fitJob.useD, l0Measured: fitJob.l0Measured,
+                    fitBase = {i: r.i, lambda: r.lambda, p: r.p, useD: fitJob.useD,
                         lqRef: fitJob.lq0 * fitJob.lambda / fitJob.i, ldRef: fitJob.ld0 * fitJob.lambda / fitJob.i}
                 }
                 fitJob = null
@@ -1553,8 +1552,7 @@ Item {
 
     // Model f of the fit with how it does on the map, as the firmware with the configuration would use it
     function fitStats(base) {
-        var f = {i: base.i, lambda: base.lambda, p: base.p, useD: base.useD, l0Measured: base.l0Measured, lqRef: base.lqRef,
-            ldRef: base.ldRef}
+        var f = {i: base.i, lambda: base.lambda, p: base.p, useD: base.useD, lqRef: base.lqRef, ldRef: base.ldRef}
         var ext = extent()
         var m = motor()
 
@@ -1580,9 +1578,7 @@ Item {
         var rays = buildRays()
         var mtpaRays = buildRays(mtpaMinRuns)
         f.loss = NaN
-        f.lossAt = 0
         f.err = NaN
-        f.errAt = 0
         for (var n = 2; n <= 20; n++) {
             var i = ext.iMax * n / 20
             var a = modelMtpaAngle(f, m, i)
@@ -1592,7 +1588,6 @@ Item {
                 var loss = Math.max(0, 1 - t / best.torque)
                 if (!(loss <= f.loss)) {
                     f.loss = loss
-                    f.lossAt = i
                 }
             }
             var id = -i * Math.sin(a * Math.PI / 180), iq = i * Math.cos(a * Math.PI / 180)
@@ -1602,27 +1597,10 @@ Item {
                 var err = Math.abs(Math.atan2(p[1] - l * iq, m.lambda + p[0] - l * id)) * 180 / Math.PI
                 if (!(err <= f.err)) {
                     f.err = err
-                    f.errAt = i
                 }
             }
         }
 
-        // Its incremental inductances against those of the map along that path, and the bandwidth of the current
-        // controllers with gain scheduling from them, and with the same Kp for both axes, after apply
-        var path = incPath(rays, ext, function(i) { return modelMtpaAngle(f, m, i) })
-        f.incErrQ = NaN
-        f.incErrD = NaN
-        path.forEach(function(p) {
-            var inc = incModelAt(f, p.id, p.iq)
-            if (p.map.lqq > 0) {
-                f.incErrQ = Math.max(isFinite(f.incErrQ) ? f.incErrQ : 0, Math.abs(inc.lqq / p.map.lqq - 1))
-            }
-            if (p.map.ldd > 0) {
-                f.incErrD = Math.max(isFinite(f.incErrD) ? f.incErrD : 0, Math.abs(inc.ldd / p.map.ldd - 1))
-            }
-        })
-        f.bwSched = bandwidthRange(path, f.lqRef, f.ldRef, true, f)
-        f.bwFixed = bandwidthRange(path, f.lqRef, f.ldRef, false, null)
         return f
     }
 
@@ -1658,30 +1636,8 @@ Item {
         if (!f) {
             return points.length > 0 ? "The model could not be fitted to these points." : ""
         }
-        var uh = function(x) { return (x * 1e6).toPrecision(4) + " µH" }
-        var s = "Saturation model fitted, see the table" + (f.useD ? "" : ", only on the q axis as the d axis was not measured") +
-                ". At zero current it has Lq0 " + uh(lqAt(f, 0, 0)) + " and Ld0 " + uh(ldAt(f, 0)) + ", the best fit over all currents, against " +
-                uh(f.lqRef) + " and " + uh(f.ldRef) + (f.l0Measured ? " from the flux at low current" : " in the configuration, as they were not measured") +
-                ", which the current controllers are tuned for."
-        s += " Largest error of the model at id ≤ 0 " + (f.errQ * 100).toFixed(1) + " % on ψq and " + (f.errD * 100).toFixed(1) +
-                " % on ψd, of the largest flux change."
-        if (isFinite(f.loss)) {
-            s += " With the model in the firmware MTPA, the torque is up to " +
-                    (f.loss * 100).toFixed(1) + " % below the best of the map, at " + f.lossAt.toFixed(0) + " A."
-        }
-        if (isFinite(f.err)) {
-            s += " With its inductance in the observer, along that path, the observer angle is off by up to " + f.err.toFixed(1) +
-                    "°, at " + f.errAt.toFixed(0) + " A."
-        }
-        if (isFinite(f.incErrQ)) {
-            s += " Its incremental inductances there are within " + (f.incErrQ * 100).toFixed(0) + " % of the map on q" +
-                    (isFinite(f.incErrD) ? " and " + (f.incErrD * 100).toFixed(0) + " % on d" : "") +
-                    ", and with them in current controller gain scheduling the bandwidth is " + rangeText(f.bwSched.q) + " of the tuned one on q" +
-                    (isFinite(f.bwSched.d[0]) ? " and " + rangeText(f.bwSched.d) + " on d" : "") +
-                    ", against " + rangeText(f.bwFixed.q) + (isFinite(f.bwFixed.d[0]) ? " and " + rangeText(f.bwFixed.d) : "") +
-                    " with the same Kp for both axes."
-        }
-        return s
+        return "Largest model error " + (f.errQ * 100).toFixed(1) + " % on ψq" +
+                (f.useD ? " and " + (f.errD * 100).toFixed(1) + " % on ψd" : "") + "."
     }
 
     /*
@@ -1876,29 +1832,21 @@ Item {
         var s = ""
         var meas = dirs.filter(function(d) { return d && d.target > 0 })
         if (info && meas.length > 0) {
-            var reach = meas.map(function(d) { return d.peak / d.target })
-            s += "Control loop " + (1e-3 / info.dt).toFixed(1) + " kHz, settling " + (info.settle * 1e3).toFixed(1) + " ms" +
-                    ", ramp " + (Math.max.apply(null, meas.map(function(d) { return d.ramp })) * 1e3).toFixed(2) + " ms" +
-                    ", peaks " + (Math.min.apply(null, reach) * 100).toFixed(0) + " to " + (Math.max.apply(null, reach) * 100).toFixed(0) + " % of the targets"
+            var most = function(key) { return Math.max.apply(null, meas.map(function(d) { return d[key] })) }
             // The rotor turns with the torque during each run. That is corrected for, from how much the two
-            // polarities differ on the q axis, but less well the more it turns.
-            var motion = maxMotion()
-            s += info.locked ? ", the rotor locked" : ", the rotor turned up to " + motion.toFixed(1) + "° electrical"
-            if (motion > motionLimit) {
-                s += ", which is too far for the correction, so apply leaves out the inductance, Kp and the saturation model" +
-                        ", brake the rotor or use shorter ramps or less current"
-            } else if (motion > 20) {
-                s += ", which is too far for the correction to be accurate, use shorter ramps or less current"
+            // polarities differ on the q axis, but less well the more it turns. A swing turns the axes of the run,
+            // which mixes psi-q into psi-d by its angle.
+            var motion = maxMotion(), swing = most("swing"), atLimit = most("duty") > 0.97
+            s = "Ramps " + (most("ramp") * 1e3).toFixed(2) + " ms, rotor " +
+                    (info.locked ? "locked" : "turned up to " + motion.toFixed(1) + "°") +
+                    (isFinite(swing) ? ", swing ±" + swing.toFixed(1) + "°" : "") + "."
+            if (motion > 20) {
+                s += (motion > motionLimit ? " It turned too far, so apply leaves out the inductance, Kp and the saturation model." :
+                                             " That turn makes the map less accurate.") +
+                        " Use less current" + (atLimit ? "" : ", shorter ramps") + " or brake the rotor."
+            } else if (atLimit) {
+                s += " The ramps reached the voltage limit, make them longer."
             }
-            // A swing turns the axes of the run, which mixes psi-q into psi-d by its angle
-            var swing = Math.max.apply(null, meas.map(function(d) { return d.swing }))
-            if (isFinite(swing)) {
-                s += ", and still swung by up to ±" + swing.toFixed(1) + "° electrical at the end of the alignment"
-            }
-            if (Math.max.apply(null, meas.map(function(d) { return d.duty })) > 0.97) {
-                s += ". The ramps reached the voltage limit, make them longer"
-            }
-            s += "."
         }
         status.text = str
         statusDetail = s
