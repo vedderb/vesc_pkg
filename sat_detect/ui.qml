@@ -796,7 +796,7 @@ Item {
                 best = k
             }
         })
-        var disabled = tempNames().length - 1
+        var disabled = 8 // Not the last one, as newer firmware has types after it
         return best < 0 || isNaN(tempRes) ? -1 : Math.abs(t[best] - 25) <= 20 ? best : disabled
     }
 
