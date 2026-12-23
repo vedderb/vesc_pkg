@@ -32,7 +32,7 @@ Item {
     property var res: null
     property var pts: []
     property var configChanges: []
-    // The saturation model fitted to the points, see fitSat, and what MTPA gains with it, see mtpaGain
+    // The saturation model fitted to the points, see startSatFit, and what MTPA gains with it, see mtpaGain
     property var satFit: null
     property var mtpaFit: null
     // [name, measured, configured] of the last calibration, and what goes with them
@@ -107,7 +107,7 @@ Item {
     property var setupArgs: null
     // The step waits for its calibration, which finish ends
     property bool setupCal: false
-    readonly property bool busy: running || setupStep >= 0
+    readonly property bool busy: running || setupStep >= 0 || satJob !== null
 
     component Hint: Text {
         Layout.fillWidth: true
@@ -381,6 +381,37 @@ Item {
                             text: modelData[2]
                             color: container.muted
                             font.pixelSize: 13
+                        }
+                    }
+                }
+
+                // The fit of the saturation model takes a while, and runs again only with Fit again, after the flux
+                // linkage or the inductances in the motor configuration changed
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: satJob !== null || (op === opSat && res !== null && res.code === 0 && !running)
+                    spacing: 8
+
+                    ProgressBar {
+                        Layout.fillWidth: true
+                        visible: satJob !== null
+                        from: 0
+                        to: 1
+                        value: satProgress
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                        visible: satJob === null
+                    }
+
+                    Button {
+                        text: qsTr("Fit again")
+                        flat: true
+                        enabled: !container.busy
+                        onClicked: {
+                            startSatFit()
+                            updateTable()
                         }
                     }
                 }
@@ -689,6 +720,9 @@ Item {
         configChanges = []
         satFit = null
         mtpaFit = null
+        satTimer.stop()
+        satJob = null
+        satBase = null
         resultRows = []
         resultNote = ""
         tryNow = 0
@@ -954,50 +988,394 @@ Item {
                          mMcConf.getParamDouble("foc_flux_lq"), mMcConf.getParamDouble("foc_flux_drop"))
     }
 
-    // The saturation model of the firmware, see foc_sat_update. f holds Lq0, Ld0, the knee current Ik and the
-    // inverses of the saturation currents, which are 0 when off.
-    function lqAt(f, id, iq) {
-        return f.lq0 / Math.max(1 + kneeCurrent(f.ik, iq) * f.iqInv + id * (f.ixInv + id * f.ixxInv2), 0.5)
+    // ---------------------------------------------------------------------------------------------------------
+    // The saturation model of the firmware and its fit. The same in Standstill Saturation and Saturation
+    // Detection.
+
+    /*
+     * The saturation model, see foc_sat_update, in the currents x = id / I and y = iq / I and the fluxes over
+     * the flux linkage lambda, so that an inductance is L * I / lambda. p holds Lq0, Ld0, the floor f, a1, a2,
+     * b0, b1, d1 and d2:
+     *   Lq = Lq0 * (f + (1 - f) / r), r = sqrt(a^2 + (c y)^2), a = 1 + a1 x + a2 x^2, c = b0 + b1 x
+     *   Ld = Ld0 / (1 + d1 x + d2 x^2)
+     *   psi-q = Lq y and psi-d = lambda + Ld x - psi-x, where psi-x follows from the co-energy, so that the flux
+     *   is reciprocal: d psi-d / d iq = d psi-q / d id.
+     * a and the denominator of Ld are limited to 0.3, as in the firmware. out gets psi-d - lambda, psi-q, the
+     * incremental inductances Ldd, Lqq and Ldq, and Lq, Ld and psi-x.
+     */
+    function satEval(p, x, y, out) {
+        var ll = p[2] * p[0], l1 = p[0] - ll, u = y * y
+        var a = 1 + x * (p[3] + x * p[4]), a1 = p[3] + 2 * x * p[4], a2 = 2 * p[4]
+        if (!(a > 0.3)) {
+            a = 0.3; a1 = 0; a2 = 0
+        }
+        var c = p[5] + x * p[6]
+        var r = Math.sqrt(a * a + c * c * u), ir = 1 / r, ira = 1 / (r + a)
+        // The change of r with x, and the part of the co-energy that saturates, l1 y^2 / (r + a), with the change
+        // of the log of its denominator, of which psi-x is minus the change with x
+        var r1 = (a * a1 + c * p[6] * u) * ir
+        var r2 = (a1 * a1 + a * a2 + p[6] * p[6] * u - r1 * r1) * ir
+        var s1 = (r1 + a1) * ira, w = l1 * u * ira
+        var dd = 1 + x * (p[7] + x * p[8]), dd1 = p[7] + 2 * x * p[8]
+        if (!(dd > 0.3)) {
+            dd = 0.3; dd1 = 0
+        }
+        var ld = p[1] / dd, lq = ll + l1 * ir, psiX = w * s1
+        out[0] = ld * x - psiX
+        out[1] = lq * y
+        out[2] = ld * (dd - x * dd1) / dd + w * (2 * s1 * s1 - (r2 + a2) * ira)
+        out[3] = ll + l1 * a * a * ir * ir * ir
+        out[4] = -l1 * y * r1 * ir * ir
+        out[5] = lq
+        out[6] = ld
+        out[7] = psiX
     }
 
-    function kneeCurrent(ik, iq) {
-        return ik > 0 ? Math.sqrt(iq * iq + ik * ik) - ik : Math.abs(iq)
+    // The model f at id and iq in amperes, f from satFromConfig or satFit: psiD is the change from the flux linkage
+    function satAt(f, id, iq) {
+        var o = [0, 0, 0, 0, 0, 0, 0, 0]
+        satEval(f.p, id / f.i, iq / f.i, o)
+        var l = f.lambda / f.i
+        return {psiD: o[0] * f.lambda, psiQ: o[1] * f.lambda, ldd: o[2] * l, lqq: o[3] * l, ldq: o[4] * l, lq: o[5] * l,
+            ld: o[6] * l, psiX: o[7] * f.lambda}
     }
 
-    function ldAt(f, id) {
-        return f.ld0 / Math.max(1 + id * f.idInv, 0.5)
+    // The names of the parameters of the model in the configuration
+    readonly property var satParamNames: ["foc_sat_lq0", "foc_sat_ld0", "foc_sat_lq_floor", "foc_sat_iq", "foc_sat_iqx",
+        "foc_sat_ix", "foc_sat_ixx", "foc_sat_id", "foc_sat_idd"]
+
+    /*
+     * The model of the values c of satParamNames in that order: Lq0, Ld0, the floor and the saturation currents Iq,
+     * Iqx, Ix, Ixx, Id and Idd, where a current of 0 is off, as in foc_precalc_live_values:
+     *   a = 1 + id / Ix +- (id / Ixx)^2, c = sqrt(3) / Iq * (1 + id / Iqx), Ld0 / Ld = 1 + id / Id +- (id / Idd)^2
+     * with the sign of Ixx and Idd. Iq is the q current at which the part of Lq0 above the floor has halved, at
+     * id = 0. An inductance of 0 is lq or ld, those of the motor inductance. In amperes and henries, so with I = 1
+     * and lambda = 1.
+     */
+    function satFromConfig(c, lq, ld) {
+        var inv = function(v) { return Math.abs(v) > 0.01 ? 1 / v : 0 }
+        var inv2 = function(v) { return Math.abs(v) > 0.01 ? Math.sign(v) / (v * v) : 0 }
+        var b0 = Math.sqrt(3) * inv(Math.abs(c[3]))
+        return {i: 1, lambda: 1, p: [c[0] > 1e-9 ? c[0] : lq, c[1] > 1e-9 ? c[1] : ld, Math.min(Math.max(c[2], 0), 1),
+            inv(c[5]), inv2(c[6]), b0, b0 * inv(c[4]), inv(c[7]), inv2(c[8])]}
     }
 
-    // The drop of psi-d with iq, as the cross terms of Lq change with id
-    function crossD(f, psiQ, iq, id) {
-        return -psiQ * (psiQ + f.lq0 * iq) * (f.ixInv + 2 * id * f.ixxInv2) / (4 * f.lq0)
+    // The model in the configuration, or null when it has none
+    function satConfigModel() {
+        if (!mMcConf.hasParam("foc_sat_lq0")) {
+            return null
+        }
+        var l = mMcConf.getParamDouble("foc_motor_l")
+        var dl = mMcConf.getParamDouble("foc_motor_ld_lq_diff")
+        var f = satFromConfig(satParamNames.map(function(n) { return mMcConf.getParamDouble(n) }), l + 0.5 * dl, l - 0.5 * dl)
+        return f.p[0] > 0 && f.p[1] > 0 ? f : null
     }
 
-    // [psi-d, psi-q], with psi-d the change from the magnet flux
-    function modelAt(f, id, iq) {
-        var psiQ = lqAt(f, id, iq) * iq
-        return [ldAt(f, id) * id + crossD(f, psiQ, iq, id), psiQ]
+    // The values of satParamNames for model f. A current beyond a million amperes is off.
+    function satToConfig(f) {
+        var p = f.p, s = f.i
+        // c enters squared, so its sign does not count
+        var b0 = p[5] < 0 ? -p[5] : p[5], b1 = p[5] < 0 ? -p[6] : p[6]
+        var cur = function(v) { return v !== 0 && Math.abs(s / v) <= 1e6 ? s / v : 0 }
+        var cur2 = function(v) { return cur(Math.sign(v) * Math.sqrt(Math.abs(v))) }
+        var iq = b0 > 0 ? cur(b0 / Math.sqrt(3)) : 0
+        return [p[0] * f.lambda / s, p[1] * f.lambda / s, Math.round(p[2] * 1e4) / 1e4, iq, iq !== 0 ? cur(b1 / b0) : 0,
+            cur(p[3]), cur2(p[4]), cur(p[7]), cur2(p[8])]
     }
 
     /*
-     * The incremental inductances of the model at id and iq, the change of the flux with the current, as
-     * foc_sat_update computes them for MTPA. ldq is d psi-q / d id. Where a denominator is limited the
-     * inductance is constant.
+     * Prepares the fit of the model to the flux, which satFitStep runs a part at a time. pts are the points as
+     * {id, iq, psiD, psiQ}, with psiD the change from the flux linkage lambda, at iq >= 0 and id <= 0, where the
+     * firmware runs. rays are the rays from the q axis towards negative id as {angle, pts}, angle in degrees from
+     * the q axis and pts as {r, psiD, psiQ} at current r along the ray, sorted by r. lq0 and ld0 are the
+     * inductances at zero current, which the current controllers are tuned for. With qOnly, when the d axis was
+     * not measured, Ld0 stays at ld0 and the terms of id at 0.
+     *
+     * The fit is least squares of the flux by Levenberg-Marquardt, from three starts, each in its own
+     * parameters, with these constraints:
+     *  - The incremental inductance of the model along each ray, which Kp of the current controllers follows with
+     *    gain scheduling, stays below 1.1 times the slope of the measured flux plus twice its standard error, as
+     *    a higher Kp than the motor has can make them unstable. Capped at lq0 and ld0, as the firmware caps it.
+     *  - Out to 1.5 times the largest current and id from -1.5 to 0.5 times it, beyond the measured currents, a
+     *    and the denominator of Ld stay above 0.35, the incremental inductances above 3 % of Ld0 and 2 % of Lq0
+     *    and the inductance matrix clearly positive definite, so that the current controllers, MTPA and the
+     *    observer never see a flux that turns back.
+     *  - Lq0 and Ld0 stay within 0.3 to 3 and 0.3 to 6 times lq0 and ld0, and the floor within 0 to 0.8.
+     * The constraints are checked on a finer grid at the end, and the fit runs again with the points that fail.
      */
-    function incModelAt(f, id, iq) {
-        var u = kneeCurrent(f.ik, iq) + f.ik
-        // The id terms of dq are id * xId, and their change with id is cross
-        var xId = f.ixInv + id * f.ixxInv2, cross = xId + id * f.ixxInv2
-        var dq = 1 + (u - f.ik) * f.iqInv + id * xId
-        var dd = 1 + id * f.idInv
-        var lq = f.lq0 / Math.max(dq, 0.5), ld = f.ld0 / Math.max(dd, 0.5)
-        var qLin = dq > 0.5
-        var knee = f.ik > 0 ? f.ik * (u - f.ik) * f.iqInv / u : 0
-        var dlq = qLin ? -lq * cross / dq : 0
-        var psiQ = lq * iq
-        return {lqq: qLin ? lq * (1 + id * xId - knee) / dq : lq, ldq: iq * dlq,
-                ldd: (dd > 0.5 ? ld / dd : ld) - iq * iq * (2 * lq + f.lq0) * cross / (4 * f.lq0) * dlq -
-                     2 * f.ixxInv2 * psiQ * (psiQ + f.lq0 * iq) / (4 * f.lq0)}
+    function satFitStart(pts, rays, lambda, lq0, ld0, qOnly) {
+        var s = 0
+        pts.forEach(function(p) { s = Math.max(s, Math.sqrt(p.id * p.id + p.iq * p.iq)) })
+        if (!(s > 0) || !(lambda > 0) || !(lq0 > 0) || !(ld0 > 0) || pts.length < 10) {
+            return null
+        }
+        var ln = s / lambda
+        var job = {i: s, lambda: lambda, lq0: lq0 * ln, ld0: ld0 * ln, x: [], y: [], pd: [], pq: [],
+            kx: [], ky: [], nd: [], nq: [], kb: [], gx: [], gy: []}
+        pts.forEach(function(p) {
+            job.x.push(p.id / s); job.y.push(p.iq / s); job.pd.push(p.psiD / lambda); job.pq.push(p.psiQ / lambda)
+        })
+
+        // The slope of the flux along each ray, of psi . n with n the direction of the ray, from a straight line
+        // through each bin and two on either side. Its standard error is from the noise, which is estimated from
+        // how far each bin is from the line through its neighbours.
+        var sl = []
+        var e2 = 0, ne = 0
+        rays.forEach(function(ray) {
+            var a = ray.angle * Math.PI / 180, nd = -Math.sin(a), nq = Math.cos(a)
+            var r = [], v = []
+            ray.pts.forEach(function(q) {
+                if (q.r > 0) {
+                    r.push(q.r / s); v.push((q.psiD * nd + q.psiQ * nq) / lambda)
+                }
+            })
+            for (var k = 1; k + 1 < r.length; k++) {
+                var span = r[k + 1] - r[k - 1]
+                if (span > 0) {
+                    var t = (r[k] - r[k - 1]) / span
+                    var e = v[k] - (v[k - 1] + t * (v[k + 1] - v[k - 1]))
+                    e2 += e * e / (1 + t * t + (1 - t) * (1 - t))
+                    ne++
+                }
+            }
+            for (k = 0; k < r.length; k++) {
+                var lo = Math.max(0, k - 2), hi = Math.min(r.length, k + 3)
+                if (hi - lo < 3) {
+                    continue
+                }
+                var mr = 0, mv = 0
+                for (var j = lo; j < hi; j++) {
+                    mr += r[j]; mv += v[j]
+                }
+                mr /= hi - lo; mv /= hi - lo
+                var srr = 0, srv = 0
+                for (j = lo; j < hi; j++) {
+                    srr += (r[j] - mr) * (r[j] - mr); srv += (r[j] - mr) * (v[j] - mv)
+                }
+                if (srr > 0) {
+                    sl.push({x: r[k] * nd, y: r[k] * nq, nd: nd, nq: nq, slope: srv / srr, srr: srr})
+                }
+            }
+        })
+        var noise = ne > 0 ? Math.sqrt(e2 / ne) : 0
+        sl.forEach(function(q) {
+            if (q.slope > 0) {
+                job.kx.push(q.x); job.ky.push(q.y); job.nd.push(q.nd); job.nq.push(q.nq)
+                job.kb.push(1.1 * (q.slope + 2 * noise / Math.sqrt(q.srr)))
+            }
+        })
+        job.noise = noise * lambda
+        job.grid = satGrid(21)
+        job.gx = job.grid.x.slice(); job.gy = job.grid.y.slice()
+        job.starts = [0.5, 1.5, 4].map(function(b0) { return [job.lq0, job.ld0, 0.05, 0, 0, b0, 0, 0, 0] })
+        job.free = qOnly ? [0, 2, 5] : [0, 1, 2, 3, 4, 5, 6, 7, 8]
+        job.best = null
+        job.stage = 0
+        job.recheck = 0
+        job.lm = null
+        job.iters = 0
+        job.done = false
+        job.progress = 0
+        return job
+    }
+
+    // The grid of the constraints, n by n over id from -1.5 to 0.5 and iq from 0 to 1.5 times the largest current,
+    // within 1.5 times it
+    function satGrid(n) {
+        var g = {x: [], y: []}
+        for (var j = 0; j < n; j++) {
+            for (var k = 0; k < n; k++) {
+                var x = -1.5 + 2 * k / (n - 1), y = 1.5 * j / (n - 1)
+                if (x * x + y * y <= 2.25 + 1e-9) {
+                    g.x.push(x); g.y.push(y)
+                }
+            }
+        }
+        return g
+    }
+
+    // Whether the model breaks a constraint on the grid at x, y, see satFitStart
+    function satBad(p, x, y, o) {
+        satEval(p, x, y, o)
+        var a = 1 + x * (p[3] + x * p[4]), dd = 1 + x * (p[7] + x * p[8])
+        var det = o[2] * o[3] - o[4] * o[4]
+        return a < 0.35 || dd < 0.35 || !(o[2] / p[1] >= 0.03) || !(o[3] / p[0] >= 0.02) ||
+                !(det / Math.max(Math.abs(o[2] * o[3]), 1e-9) >= 0.1)
+    }
+
+    // The residuals of the fit at the parameters p, see satFitStart
+    function satResiduals(job, p) {
+        var lo = [0.3 * job.lq0, 0.3 * job.ld0, 0], hi = [3 * job.lq0, 6 * job.ld0, 0.8]
+        var pc = p.slice(), res = []
+        for (var k = 0; k < 3; k++) {
+            if (p[k] < lo[k]) {
+                res.push(10 * (lo[k] - p[k])); pc[k] = lo[k]
+            } else if (p[k] > hi[k]) {
+                res.push(10 * (p[k] - hi[k])); pc[k] = hi[k]
+            } else {
+                res.push(0)
+            }
+        }
+        var o = [0, 0, 0, 0, 0, 0, 0, 0]
+        for (k = 0; k < job.x.length; k++) {
+            satEval(pc, job.x[k], job.y[k], o)
+            res.push(o[0] - job.pd[k], o[1] - job.pq[k])
+        }
+        for (k = 0; k < job.kx.length; k++) {
+            satEval(pc, job.kx[k], job.ky[k], o)
+            var nd = job.nd[k], nq = job.nq[k]
+            var l = nd * nd * Math.min(o[2], job.ld0) + 2 * nd * nq * o[4] + nq * nq * Math.min(o[3], job.lq0)
+            res.push(2 * Math.max(l / job.kb[k] - 1, 0))
+        }
+        for (k = 0; k < job.gx.length; k++) {
+            var x = job.gx[k]
+            satEval(pc, x, job.gy[k], o)
+            var a = 1 + x * (pc[3] + x * pc[4]), dd = 1 + x * (pc[7] + x * pc[8])
+            res.push(Math.SQRT2 * Math.max(0.35 - a, 0), Math.max(0.35 - dd, 0), Math.max(0.03 - o[2] / pc[1], 0),
+                     Math.max(0.02 - o[3] / pc[0], 0),
+                     10 * Math.max(0.1 - (o[2] * o[3] - o[4] * o[4]) / Math.max(Math.abs(o[2] * o[3]), 1e-9), 0))
+        }
+        for (k = 0; k < res.length; k++) {
+            if (!isFinite(res[k])) {
+                res[k] = 1e3
+            }
+        }
+        return res
+    }
+
+    function satCost(r) {
+        var c = 0
+        for (var k = 0; k < r.length; k++) {
+            c += r[k] * r[k]
+        }
+        return c
+    }
+
+    // One step of Levenberg-Marquardt in the free parameters, with the Jacobian by forward differences. False when
+    // it is done.
+    function satLmStep(job, lm) {
+        var free = job.free, n = free.length, r = lm.r, m = r.length
+        var jac = []
+        for (var k = 0; k < n; k++) {
+            var q = lm.p.slice()
+            var h = 1e-6 * Math.max(1, Math.abs(q[free[k]]))
+            q[free[k]] += h
+            var rq = satResiduals(job, q)
+            var col = new Array(m)
+            for (var j = 0; j < m; j++) {
+                col[j] = (rq[j] - r[j]) / h
+            }
+            jac.push(col)
+        }
+        var a = [], g = []
+        for (k = 0; k < n; k++) {
+            a.push(new Array(n).fill(0))
+            var gk = 0, ck = jac[k]
+            for (j = 0; j < m; j++) {
+                gk += ck[j] * r[j]
+            }
+            g.push(gk)
+            for (var l = 0; l <= k; l++) {
+                var s = 0, cl = jac[l]
+                for (j = 0; j < m; j++) {
+                    s += ck[j] * cl[j]
+                }
+                a[k][l] = s
+                a[l][k] = s
+            }
+        }
+        var step = null
+        for (var t = 0; t < 20; t++) {
+            var am = a.map(function(row, i) { var c = row.slice(); c[i] += lm.mu * (row[i] + 1e-12); return c })
+            step = solve(am, g.map(function(v) { return -v }))
+            if (!step) {
+                lm.mu *= 10
+                continue
+            }
+            var pn = lm.p.slice()
+            for (k = 0; k < n; k++) {
+                pn[free[k]] += step[k]
+            }
+            var rn = satResiduals(job, pn)
+            var cn = satCost(rn)
+            if (isFinite(cn) && cn < lm.cost) {
+                lm.p = pn; lm.r = rn; lm.cost = cn
+                lm.mu = Math.max(lm.mu / 3, 1e-9)
+                lm.hist.push(cn)
+                lm.it++
+                var small = step.every(function(v) { return Math.abs(v) < 1e-9 })
+                var h3 = lm.hist.length > 3 ? lm.hist[lm.hist.length - 4] : Infinity
+                return !small && lm.it < 200 && !(h3 - cn < 1e-4 * h3)
+            }
+            lm.mu *= 4
+        }
+        return false
+    }
+
+    function satLmInit(job, p0) {
+        var r = satResiduals(job, p0)
+        return {p: p0.slice(), r: r, cost: satCost(r), mu: 1e-3, it: 0, hist: [satCost(r)]}
+    }
+
+    /*
+     * Runs the fit of job from satFitStart for about ms milliseconds. True when it is done, with the model in
+     * job.result, or null when it failed. job.progress goes from 0 to 1.
+     */
+    function satFitStep(job, ms) {
+        var t0 = Date.now()
+        var nStarts = job.starts.length
+        while (!job.done && Date.now() - t0 < ms) {
+            if (!job.lm) {
+                job.lm = satLmInit(job, job.stage < nStarts ? job.starts[job.stage] : job.best.p)
+            }
+            var more = satLmStep(job, job.lm)
+            job.iters++
+            if (more) {
+                job.progress = Math.min((job.stage + Math.min(job.lm.it / 40, 0.95)) / (nStarts + 1), 0.98)
+                continue
+            }
+            if (!job.best || job.lm.cost < job.best.cost) {
+                job.best = {p: job.lm.p, cost: job.lm.cost}
+            }
+            job.lm = null
+            job.stage++
+            job.progress = Math.min(job.stage / (nStarts + 1), 0.98)
+            if (job.stage < nStarts) {
+                continue
+            }
+            // The constraints on a finer grid, where the points that fail join the grid of the fit
+            var fine = satGrid(61), o = [0, 0, 0, 0, 0, 0, 0, 0], bad = 0
+            for (var k = 0; k < fine.x.length; k++) {
+                if (satBad(job.best.p, fine.x[k], fine.y[k], o)) {
+                    job.gx.push(fine.x[k]); job.gy.push(fine.y[k])
+                    bad++
+                }
+            }
+            if (bad > 0 && job.recheck < 3) {
+                job.recheck++
+                // The cost changes with the grid
+                job.best.cost = Infinity
+                continue
+            }
+            job.done = true
+        }
+        if (!job.done) {
+            return false
+        }
+        var p = job.best.p.slice()
+        var lo = [0.3 * job.lq0, 0.3 * job.ld0, 0], hi = [3 * job.lq0, 6 * job.ld0, 0.8]
+        for (var j = 0; j < 3; j++) {
+            p[j] = Math.min(Math.max(p[j], lo[j]), hi[j])
+        }
+        job.progress = 1
+        job.result = p.every(isFinite) ? {i: job.i, lambda: job.lambda, p: p} : null
+        return true
+    }
+
+    // [psi-d, psi-q] of model f, with psi-d the change from the flux linkage
+    function modelAt(f, id, iq) {
+        var m = satAt(f, id, iq)
+        return [m.psiD, m.psiQ]
     }
 
     /*
@@ -1023,9 +1401,9 @@ Item {
         for (var k = 0; k < 100; k++) {
             var ik = i * Math.min((k + 1) / 20, 1)
             var iq = Math.sqrt(Math.max(ik * ik - id * id, 0))
-            var lq = lqAt(f, id, iq), inc = incModelAt(f, id, iq)
-            var l = lambda + crossD(f, lq * iq, iq, id) + 2 * inc.ldq * iq
-            var next = 0.5 * (id + mtpaFormula(l, lq - inc.ldd, inc.lqq - ldAt(f, id), ik))
+            var m = satAt(f, id, iq)
+            var l = lambda - m.psiX + 2 * m.ldq * iq
+            var next = 0.5 * (id + mtpaFormula(l, m.lq - m.ldd, m.lqq - m.ld, ik))
             var done = k >= 19 && Math.abs(next - id) < 1e-4 * i
             id = next
             if (done) {
@@ -1091,24 +1469,9 @@ Item {
         return mMcConf.getParamEnumNames("foc_sat_comp_mode").filter(function(n, k) { return bits & (1 << k) }).join(", ") || "Nothing"
     }
 
+    // The saturation model in the configuration, or null when the firmware does not have it
     function configSat() {
-        var l = pulseL()
-        var get = function(n) { return mMcConf.hasParam(n) ? mMcConf.getParamDouble(n) : 0 }
-        var inv = function(n) { return Math.abs(get(n)) > 0.01 ? 1 / get(n) : 0 }
-        return {lq0: l.lq, ld0: l.ld, iqInv: inv("foc_sat_iq"), idInv: inv("foc_sat_id"), ixInv: inv("foc_sat_ix"),
-                ixxInv2: Math.pow(inv("foc_sat_ixx"), 2), ik: Math.max(get("foc_sat_ik"), 0)}
-    }
-
-    // A saturation current from its inverse, 0 for off. The configuration holds up to 3000 A, and a q axis
-    // saturation current below zero would raise Lq with the current.
-    function satAmps(inv, positive) {
-        return Math.abs(inv) > 1 / 3000 && (!positive || inv > 0) ? Math.round(10 / inv) / 10 : 0
-    }
-
-    function satParams(f) {
-        var iq = satAmps(f.iqInv, true)
-        return {iq: iq, ik: iq > 0 ? Math.round(10 * Math.min(f.ik, 3000)) / 10 : 0, id: satAmps(f.idInv, false),
-                ix: satAmps(f.ixInv, false), ixx: satAmps(Math.sqrt(f.ixxInv2), true)}
+        return satConfigModel()
     }
 
     // Solves a x = b by Gaussian elimination with pivoting, or null when singular
@@ -1145,130 +1508,78 @@ Item {
         return x
     }
 
-    // Weighted least squares of y on the columns x, from rows of {x, y, w}
-    function wls(rows) {
-        var n = rows[0].x.length
-        var a = [], b = []
-        for (var i = 0; i < n; i++) {
-            a.push(new Array(n).fill(0))
-            b.push(0)
+    /*
+     * Starts the fit of the saturation model to the points, see satFitStart, which satTimer runs a part at a time so
+     * that the UI stays responsive. The negative polarity is mirrored to positive iq. Each polarity of each ray is
+     * a ray of its own for the slopes of the flux, in the order of the points: the bins of the positive polarity
+     * and then those of the negative one. The inductances that the current controllers are tuned for are those
+     * of the motor detection in the configuration. The model has its own Lq0 and Ld0, the best fit over all
+     * currents, as with those from short pulses at low current it missed the flux by 8 % on a QS128.
+     */
+    function startSatFit() {
+        satTimer.stop()
+        satJob = null
+        satBase = null
+        if (op !== opSat || !res || res.code !== 0) {
+            return
         }
-        rows.forEach(function(r) {
-            for (var i = 0; i < n; i++) {
-                b[i] += r.w * r.x[i] * r.y
-                for (var j = 0; j < n; j++) {
-                    a[i][j] += r.w * r.x[i] * r.x[j]
-                }
+        var l = pulseL()
+        var angles = [0, 45, 90]
+        var all = [], rays = [], ray = null, s = 0, dMax = 0, flux = 0
+        pts.forEach(function(p) {
+            var sgn = p[2] < 0 ? -1 : 1
+            var q = {id: p[1], iq: sgn * p[2], psiD: p[3], psiQ: sgn * p[4]}
+            var r = Math.sqrt(q.id * q.id + q.iq * q.iq)
+            all.push(q)
+            s = Math.max(s, r)
+            dMax = Math.max(dMax, -q.id)
+            flux = Math.max(flux, Math.sqrt(q.psiD * q.psiD + q.psiQ * q.psiQ))
+            if (!ray || ray.j !== p[0] || r < ray.pts[ray.pts.length - 1].r) {
+                ray = {j: p[0], angle: angles[p[0]], pts: []}
+                rays.push(ray)
             }
+            ray.pts.push({r: r, psiD: q.psiD, psiQ: q.psiQ})
         })
-        return solve(a, b)
+        if (!(dMax > 0.1 * s)) {
+            return
+        }
+        var lambda = mMcConf.getParamDouble("foc_motor_flux_linkage")
+        // The flux linkage only scales the fit
+        satJob = satFitStart(all, rays, lambda > 0 ? lambda : flux, l.lq, l.ld, false)
+        if (satJob) {
+            satProgress = 0
+            satTimer.start()
+        }
     }
 
-    /*
-     * Fits the saturation model to the points, as Standstill Saturation does without the floor, with the
-     * negative polarity mirrored to positive iq. Then 1 / Lq is linear in 1 / Lq0 and in 1 / Lq0 times 1 / Iq,
-     * 1 / Ix and 1 / Ixx^2 for a knee current Ik, which is searched for. Lq0 and Ld0 are measured, as with those
-     * of the motor detection, from short pulses at low current, the model missed the flux by 8 % on a QS128. The
-     * cross terms also set the drop of psi-d with iq, so they are fitted to that as well, as psi-q alone leaves
-     * them far from psi-d where its change with id is small. On the d axis 1 / Ld is linear in 1 / Ld0 and
-     * 1 / Ld0 times 1 / Id. The weights turn the residuals into those of the flux. The lowest currents are left
-     * out, as the flux over the current is noisy there.
-     */
-    function fitSat() {
-        var l = pulseL()
-        var f = {lq0: l.lq, ld0: l.ld, iqInv: 0, idInv: 0, ixInv: 0, ixxInv2: 0, ik: 0}
-        var s = 0, dMax = 0
-        pts.forEach(function(p) {
-            s = Math.max(s, Math.hypot(p[1], p[2]))
-            dMax = Math.max(dMax, -p[1])
-        })
-        var all = pts.filter(function(p) { return Math.hypot(p[1], p[2]) > 0.1 * s }).map(function(p) {
-            var sgn = p[2] < 0 ? -1 : 1
-            return {id: p[1], iq: sgn * p[2], psiD: p[3], psiQ: sgn * p[4]}
-        })
-        var qPts = all.filter(function(p) { return p.iq > 0.1 * s && p.psiQ > 0 })
-        if (!(f.lq0 > 0 && f.ld0 > 0) || qPts.length < 3 || !(dMax > 0.1 * s)) {
-            return null
-        }
-        var fitQ = function(ik) {
-            var rows = []
-            qPts.forEach(function(p) {
-                // The cross terms of psi-d are in 1 / Lq0 as well, with Lq0 of the last pass
-                var u = p.id / s, c = p.psiQ * (p.psiQ + f.lq0 * p.iq) / (4 * s)
-                rows.push({x: [1, kneeCurrent(ik, p.iq) / s, u, u * u], y: p.iq / p.psiQ,
-                              w: Math.pow(p.psiQ * p.psiQ / p.iq, 2)},
-                          {x: [0, 0, -c, -2 * u * c], y: p.psiD - ldAt(f, p.id) * p.id, w: 1})
-            })
-            var cq = wls(rows)
-            // The configuration holds Ixx with Lq falling with id^2
-            if (cq && cq[3] < 0) {
-                rows.forEach(function(r) { r.x.pop() })
-                cq = wls(rows)
-            }
-            // Below 0.9 Iq the change of psi-q with iq stays clear of zero at high current
-            if (!cq || !(cq[0] > 0) || ik * cq[1] / (cq[0] * s) >= 0.9) {
-                return null
-            }
-            var cost = 0
-            rows.forEach(function(r) {
-                var e = r.y
-                r.x.forEach(function(x, j) { e -= x * cq[j] })
-                cost += r.w * e * e
-            })
-            return {cost: cost, ik: ik, lq0: 1 / cq[0], iqInv: cq[1] / (cq[0] * s), ixInv: cq[2] / (cq[0] * s),
-                ixxInv2: cq.length > 3 ? cq[3] / (cq[0] * s * s) : 0}
-        }
-        // Negative id only, where MTPA, field weakening and the observer run
-        var fitD = function() {
-            var rows = []
-            all.forEach(function(p) {
-                var r = p.psiD - crossD(f, p.psiQ, p.iq, p.id)
-                if (p.id < -0.1 * dMax && r * p.id > 0) {
-                    rows.push({x: [1, p.id / s], y: p.id / r, w: Math.pow(r * r / p.id, 2)})
-                }
-            })
-            var cd = rows.length > 2 ? wls(rows) : null
-            // Motors where only positive id saturates leave Id off, as on the negative side it would raise Ld
-            if (cd && cd[1] < 0) {
-                rows.forEach(function(r) { r.x.pop() })
-                cd = wls(rows)
-            }
-            if (cd && cd[0] > 0) {
-                f.ld0 = 1 / cd[0]
-                f.idInv = cd.length > 1 ? cd[1] / (cd[0] * s) : 0
-            }
-        }
-        // The fit to psi-q takes psi-d at Ld, so Ld is fitted first, without the cross terms that the
-        // d axis does not have, and both run again with the terms of the pass before
-        fitD()
-        for (var pass = 0; pass < 3; pass++) {
-            // Ik in steps of 1 % of the largest current up to 1.5 times it, then of 0.1 % around the best
-            var best = null
-            var better = function(ik) {
-                var r = fitQ(ik)
-                if (r && (!best || r.cost < best.cost)) {
-                    best = r
-                }
-            }
-            for (var k = 0; k <= 150; k++) {
-                better(0.01 * s * k)
-            }
-            if (!best) {
-                return null
-            }
-            var ik0 = best.ik
-            for (k = -9; ik0 > 0 && k <= 9; k++) {
-                better(ik0 + 0.001 * s * k)
-            }
-            f.lq0 = best.lq0
-            f.iqInv = best.iqInv
-            f.ixInv = best.ixInv
-            f.ixxInv2 = best.ixxInv2
-            f.ik = best.iqInv > 0 ? best.ik : 0
+    // The fit runs a part at a time
+    property var satJob: null
+    property real satProgress: 0
+    // The fitted model, or null
+    property var satBase: null
 
-            fitD()
+    Timer {
+        id: satTimer
+        interval: 5
+        repeat: true
+        onTriggered: {
+            if (!satJob) {
+                stop()
+                return
+            }
+            var done = satFitStep(satJob, 30)
+            satProgress = satJob.progress
+            if (done) {
+                stop()
+                satBase = satJob.result
+                satJob = null
+                updateTable()
+                // The setup writes the result once the fit is done
+                if (setupCal) {
+                    stepTimer.start()
+                }
+            }
         }
-        return f
     }
 
     // The largest flux error of model f at the points, against the largest flux change
@@ -1324,24 +1635,16 @@ Item {
             return []
         }
         if (op === opSat) {
-            if (!satFit || !mMcConf.hasParam("foc_sat_iq")) {
+            if (!satFit || !mMcConf.hasParam("foc_sat_lq0")) {
                 return []
             }
-            var sp = satParams(satFit)
-            var now = function(n) { return mMcConf.getParamDouble(n) }
-            var l = 0.5 * (satFit.lq0 + satFit.ld0)
-            // Keep the time constant L / Kp of the current controller, as the motor detection sets it
-            var list = [
-                ["foc_motor_l", l, "µH", 2, false, now("foc_motor_l")],
-                ["foc_motor_ld_lq_diff", satFit.lq0 - satFit.ld0, "µH", 2, false, now("foc_motor_ld_lq_diff")],
-                ["foc_current_kp", now("foc_current_kp") * l / now("foc_motor_l"), "", 4, false, now("foc_current_kp")],
-                ["foc_sat_iq", sp.iq, "A", 1, false, now("foc_sat_iq")],
-                ["foc_sat_ik", sp.ik, "A", 1, false, now("foc_sat_ik")],
-                ["foc_sat_id", sp.id, "A", 1, false, now("foc_sat_id")],
-                ["foc_sat_ix", sp.ix, "A", 1, false, now("foc_sat_ix")],
-                ["foc_sat_ixx", sp.ixx, "A", 1, false, now("foc_sat_ixx")],
-                ["foc_sat_comp_mode", satBits() | satCompModel, "", 0, true, satBits()]
-            ]
+            // The motor inductance stays at that of the motor detection, at zero current, which the current
+            // controllers are tuned for
+            var v = satToConfig(satFit)
+            var list = satParamNames.map(function(n, k) {
+                return [n, v[k], k < 2 ? "µH" : k === 2 ? "%" : "A", k < 2 ? 2 : 1, false, mMcConf.getParamDouble(n)]
+            })
+            list.push(["foc_sat_comp_mode", satBits() | satCompModel, "", 0, true, satBits()])
             // MTPA then runs with the model
             if (mtpaOn()) {
                 list.push(["foc_mtpa_mode", mtpaIqMeasured, "", 0, true, mMcConf.getParamEnum("foc_mtpa_mode")])
@@ -1382,6 +1685,11 @@ Item {
     }
 
     function shown(p, v) {
+        // In the saturation model a current of 0 is off and an inductance of 0 that of the motor inductance, and
+        // the floor is a part of Lq0
+        if (satParamNames.indexOf(p[0]) >= 0 && (v === 0 || p[2] === "%")) {
+            return p[2] === "%" ? (v * 100).toFixed(p[3]) : p[2] === "A" ? "Off" : "Motor L"
+        }
         return p[0] === "foc_motor_r" ? (v * 1e3).toFixed(2) : p[2] === "µH" ? (v * 1e6).toFixed(p[3]) :
                 p[0] === "foc_sat_comp_mode" ? satNames(v) : p[0] === "foc_mtpa_mode" ? mtpaName(v) : Number(v).toFixed(p[3])
     }
@@ -1451,7 +1759,7 @@ Item {
     }
 
     function updateTable() {
-        satFit = op === opSat && res && res.code === 0 ? fitSat() : null
+        satFit = op === opSat && res && res.code === 0 ? satBase : null
         mtpaFit = satFit ? mtpaGain(satFit) : null
         configChanges = changesFrom()
         plot.requestPaint()
@@ -1463,19 +1771,13 @@ Item {
         var rows = []
         var s = ""
         if (op === opSat) {
-            var sp = satFit ? satParams(satFit) : null
-            var amps = function(v) { return v == null ? "" : v === 0 ? "Off" : v.toFixed(1) }
-            var cfg = function(n) { return mMcConf.hasParam(n) ? amps(mMcConf.getParamDouble(n)) : "" }
-            var l = pulseL()
-            var uh = function(v) { return v == null ? "" : (v * 1e6).toFixed(1) }
-            rows.push(row("Lq0 (µH)", uh(satFit && satFit.lq0), uh(l.lq)))
-            rows.push(row("Ld0 (µH)", uh(satFit && satFit.ld0), uh(l.ld)))
-            rows.push(row("Iq (A)", amps(sp && sp.iq), cfg("foc_sat_iq")))
-            rows.push(row("Knee Ik (A)", amps(sp && sp.ik), cfg("foc_sat_ik")))
-            rows.push(row("Id (A)", amps(sp && sp.id), cfg("foc_sat_id")))
-            rows.push(row("Ix (A)", amps(sp && sp.ix), cfg("foc_sat_ix")))
-            rows.push(row("Ixx (A)", amps(sp && sp.ixx), cfg("foc_sat_ixx")))
-            rows.push(row("Used for", sp ? satNames(satBits() | satCompModel) : "", satNames(satBits())))
+            var v = satFit ? satToConfig(satFit) : null
+            var labels = ["Lq0 (µH)", "Ld0 (µH)", "Lq floor (%)", "Iq (A)", "Iqx (A)", "Ix (A)", "Ixx (A)", "Id (A)", "Idd (A)"]
+            satParamNames.forEach(function(n, k) {
+                var p = [n, 0, k < 2 ? "µH" : k === 2 ? "%" : "A", 1]
+                rows.push(row(labels[k], v ? shown(p, v[k]) : "", mMcConf.hasParam(n) ? shown(p, mMcConf.getParamDouble(n)) : ""))
+            })
+            rows.push(row("Used for", v ? satNames(satBits() | satCompModel) : "", satNames(satBits())))
             var mtpaKnown = mMcConf.hasParam("foc_mtpa_mode")
             if (mtpaKnown) {
                 rows.push(row("MTPA", mtpaOn() ? "On" : "", mMcConf.getParamEnum("foc_mtpa_mode") !== 0 ? "On" : "Off"))
@@ -1485,9 +1787,10 @@ Item {
                 s += "Peak currents " + res.peaks.map(function(x) { return x.toFixed(0) }).join(", ") + " A and ramps of " +
                         res.ramps.map(function(x) { return x.toFixed(1) }).join(", ") + " ms on the q axis, the 45° ray and the d axis." +
                         " The rotor turned up to " + res.motion.toFixed(1) + "° during a ray, which is corrected." +
-                        " Largest flux error at the points: " + (satFit ? pct(satError(satFit)) + " with the measured model, " : "") +
-                        pct(satError(configSat())) + " with the configured one." +
-                        (satFit ? "" : " The points did not fit the model.") +
+                        (satJob ? " Fitting the saturation model." : " Largest flux error at the points: " +
+                        (satFit ? pct(satError(satFit)) + " with the measured model" : "") +
+                        (configSat() ? (satFit ? ", " : "") + pct(satError(configSat())) + " with the configured one" : "") + "." +
+                        (satFit ? "" : " The points did not fit the model.")) +
                         (mtpaFit && mtpaKnown ? " " + mtpaText(mtpaFit) : "")
             }
             s += limitText(res)
@@ -1561,7 +1864,9 @@ Item {
         if (satFit) {
             curve(satFit, "Model, measured", plotColors[1], false)
         }
-        curve(configSat(), "Model, configured", plotColors[2], true)
+        if (configSat()) {
+            curve(configSat(), "Model, configured", plotColors[2], true)
+        }
         return {series: series, xLabel: tab === 2 ? "Current along the ray (A)" : "Iq (A)",
                 yLabel: ["ψq (mWb)", "Lq secant (µH)", "ψd change (mWb)"][tab], fromZero: tab !== 1,
                 note: tab === 2 ? "The change of ψd from the magnet flux, of the saturation model" : "Lq of the saturation model, at the angles of the rays"}
@@ -1786,8 +2091,10 @@ Item {
         stopRetry.stop()
         fetchItem = -1
         running = false
+        startSatFit()
         updateTable()
-        if (setupCal) {
+        // With a fit the setup continues once it is done
+        if (setupCal && !satJob) {
             stepTimer.start()
         }
     }

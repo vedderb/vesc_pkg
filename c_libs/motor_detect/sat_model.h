@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Free-shaft measurement of the flux map for the saturation model of the motor
-// configuration, foc_sat_iq, foc_sat_ik, foc_sat_id, foc_sat_ix and foc_sat_ixx,
-// on the raw drive: one run aligns the rotor and drives triangles of current
-// along a ray from the q axis toward negative d.
+// configuration, the foc_sat_* parameters, on the raw drive: one run aligns the
+// rotor and drives triangles of current along a ray from the q axis toward
+// negative d.
 #ifndef SAT_MODEL_H_
 #define SAT_MODEL_H_
 

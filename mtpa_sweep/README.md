@@ -1,5 +1,7 @@
 # MTPA and Saturation
 
+**Not up to date:** this package lags behind the other packages and the firmware. It still reads and writes the old saturation parameters foc_sat_iq, foc_sat_ik and foc_sat_id, which the firmware has replaced, so it needs to be brought up to date before it is used again.
+
 Measures the torque at fixed current amplitudes over a range of current angles, to find the angle of maximum torque per amp (MTPA) and the saturation of the motor. On salient motors that saturate, the best angle at high current is usually smaller than the one the firmware calculates from the flux linkage and Ld - Lq. Requires firmware 8.00 or later.
 
 The motor spins freely and needs no torque sensor or locked rotor. It uses the sensor mode in the motor configuration, and with an encoder or Hall sensors it raises the sensorless ERPM above the speed for the run, so that the sensor is used throughout. The speed of each pulse is the change of the position over its time, the encoder angle times the encoder ratio with an encoder and else the electrical angle, as with an encoder the speed estimate jumped at high current. That needs the angle division of position control at 1. The package ramps up to the set speed over 3 s and waits until it has settled, then keeps the speed within 10 % of it with pulses of positive and negative torque at the same current angle, and measures each pulse after the current has settled. The torque only reverses when the speed predicted from the last pulse leaves that band, with a 50 ms ramp, as reversing it every pulse shakes the motor.

@@ -16,7 +16,7 @@ Press Full Setup for everything at once, see below. Or pick a calibration, press
 | Calibration | Time | Apply writes |
 |---|---|---|
 | Flux Observer | about 2 s | The resistance, Ki, the dead time, Lq at low current and its drop, and selects the saturated flux observer |
-| Saturation Model | about 3 s | Lq0, Ld0 and the saturation currents, scales Kp with the inductances, and uses the model for the observer, MTPA and the decoupling, and turns MTPA on when it gains 1 % |
+| Saturation Model | about 3 s | The saturation model, uses it for the observer, MTPA and the decoupling, and turns MTPA on when it gains 1 % |
 | LC-HFI | about 15 s | The cross response profile, and selects LC-HFI as the sensor mode |
 
 LC-HFI takes longer on a motor with little saliency.
@@ -58,7 +58,7 @@ After writing the type the setup waits up to 5 s for the filtered temperature of
 * **Cross Response:** what an LC-HFI carrier on the pole draws across itself under load, with the fit that LC-HFI uses to take it out of the angle.
 * **Saliency:** the saliency that is left on the pole under load.
 
-After the Saturation Model a table compares the measured saturation currents with the configured ones, and gives the largest flux error of each model at the measured points and the MTPA gain.
+After the Saturation Model a table compares the parameters of the measured saturation model with the configured ones, and gives the largest flux error of each model at the measured points and the MTPA gain.
 
 ## When It Stops
 
@@ -93,7 +93,7 @@ Apply sets Ki for the same current loop bandwidth.
 4. The negative polarity mirrors the ray at the d axis. The torque then turns around with it, so the rotor comes back to where it started.
 5. The flux of the triangles gives psi-d and psi-q at each current. It is corrected for the configured dead time and for the turn of the rotor that the torque left.
 
-The saturation currents Iq, Ik, Id, Ix and Ixx are fitted to those points as Standstill Saturation fits them. The fit also takes Lq0 and Ld0, the inductances at zero current, from the points. The motor detection measures them with short pulses at low current, where they can differ enough to turn terms of the model off. Apply writes them with the saturation currents, and scales the current controller Kp with them so that its time constant stays. It leaves the use of the model for the current controller Kp as it is.
+The saturation model is fitted to those points as Standstill Saturation fits it, with its own Lq0 and Ld0, the best fit over all currents. The fit runs a part at a time with a progress bar, and Full Setup waits for it. Fit again runs it again after the flux linkage or the motor inductance changed. The motor inductance stays at that of the motor detection, at zero current, which Kp is tuned for and which the fit keeps Kp below with gain scheduling. Apply leaves the use of the model for Kp as it is.
 
 Apply turns MTPA on when, with the measured model, it gives at least 1 % more torque than the same current on the q axis, up to the measured current. Only negative d current counts, as the rays measure no positive one. Otherwise MTPA stays as it is.
 

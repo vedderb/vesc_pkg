@@ -85,11 +85,12 @@ The rotor does not turn during the runs, so there is no motion correction, and t
 * **Start:** runs the measurement. With Locked rotor it becomes Continue once the rotor is aligned, to press when it is locked.
 * **Stop:** stops the measurement and releases the motor.
 * **Apply:** writes the measured motor configuration parameters and the fitted model to the controller, after a sheet that lists them with the values now, see Motor Configuration below.
-* **Reload:** reads the motor configuration from the controller again and updates the table, the fit and the plots, as when VESC Tool reads it.
+* **Reload:** reads the motor configuration from the controller again and updates the table and the plots, as when VESC Tool reads it. The fit stays as it is.
+* **Fit again:** fits the model again, after the flux linkage or, when they were not measured, the inductances in the motor configuration changed. The fit runs after each measurement, with a progress bar, and takes about half a second on a desktop.
 * **Copy CSV:** copies everything to the clipboard:
   * all points, also without the motion correction as raw_psi_d and raw_psi_q
   * the information of each angle, the triangle order, whether the rotor was locked, and k_motion, the fitted scale of the motion correction, which rotor motion toward the current makes positive
-  * the motor configuration parameters, the fitted model, and the fit with a floor of Lq when the firmware does not have it
+  * the motor configuration parameters and the fitted model as the configuration holds it
   * the map on a grid
   * the difference of psi_d on the q axis between the polarities in each repeat, with its rotor position in electrical degrees, order and side, in columns by the current of the bins
   * the first run on the q axis sample by sample: the current reference, the measured current along and across it, the flux along it without any correction, the modelled displacement and the q axis flux that the motion correction takes for it
@@ -118,39 +119,43 @@ After a run the Result section shows the measured motor configuration parameters
 * **Motor Inductance and Inductance Difference:** (Ld + Lq) / 2 and Lq - Ld at zero current, as in the configuration. The motor detection measures them with short voltage pulses at a higher frequency, where eddy currents in the iron can make them lower than here.
 * **Current KP and KI:** L / tau and R / tau, as the detection sets them, with the time constant tau that the current controller has now, the configured L over Kp.
 * **Flux Linkage and Observer Gain:** not measured. At standstill the magnets induce no voltage, so the map only has the change of the flux with the current.
-* **Saturation currents:** those of the fitted model, as Apply writes them, where off is 0. The floor of Lq only shows when the firmware has it.
+* **Saturation model:** the parameters of the fitted model, as Apply writes them. A current of 0 is off, and an inductance of 0 is that of the motor inductance.
 
 Apply writes only what was measured:
 
 * The resistance, only when it was measured.
 * The inductances and Kp, only when both axes were. Kp and Ki keep the time constant of the current controller.
-* The saturation model: the three saturation currents and the knee current, the floor of Lq when the firmware has it, Id and Ix only when the d axis was measured, and the Observer, MTPA and Decoupling bits of the saturation compensation.
+* The saturation model, or only Lq0, the floor and Iq when the d axis was not measured, and the Observer, MTPA and Decoupling bits of the saturation compensation.
 
 The Current Controller Kp bit, the flux linkage, the MTPA mode and the other parameters stay as they are. When the rotor turned more than 30° electrical, Apply writes only the resistance and Ki, as the motion correction is then too far off for the q axis and can even put Lq below Ld.
 
-The pole pairs need rotation and are not measured. The fitted model uses the Lq0 and Ld0 that Apply writes, those at zero current, or the configured ones when they were not measured, as the firmware takes them from the motor inductance and its difference.
+The pole pairs need rotation and are not measured. The fitted model has its own Lq0 and Ld0, the best fit over all currents. The motor inductance and its difference that Apply writes are those at zero current, which Kp is tuned for, and with gain scheduling Kp stays below them.
 
 ## Saturation Model
 
-The fitted model is the saturation model of the motor configuration, with four saturation currents and a knee current. The bits of the saturation compensation select what uses it: the observer, MTPA, the cross terms of the current controller decoupling, and Kp of the current controllers.
+The fitted model is the saturation model of the motor configuration. The bits of the saturation compensation select what uses it: the observer, MTPA, the cross terms of the current controller decoupling, and Kp of the current controllers.
 
 The observer and MTPA only need Lq, the apparent q axis inductance psi_q / iq, and psi_d. With Lq as its inductance the observer angle is on the rotor d axis, and the flux linkage that it sees is psi_d - Lq * id. The torque is 1.5 * pole pairs * iq * (psi_d - Lq * id).
 
 ```
-Lq    = Lq0 / (1 + (sqrt(iq^2 + Ik^2) - Ik) / Iq + id / Ix + (id / Ixx)^2)
-Ld    = Ld0 / (1 + id / Id)
+Lq    = Lq0 * (f + (1 - f) / r)
+r     = sqrt(a^2 + 3 * (1 + id / Iqx)^2 * (iq / Iq)^2)
+a     = 1 + id / Ix ± (id / Ixx)^2
+Ld    = Ld0 / (1 + id / Id ± (id / Idd)^2)
 psi_q = Lq * iq
-psi_d = psi_m + Ld * id - psi_q * (psi_q + Lq0 * iq) * (1 / Ix + 2 * id / Ixx^2) / (4 * Lq0)
+psi_d = psi_m + Ld * id - psi_x
 ```
 
-* **Lq0 and Ld0:** the inductances at zero current, which the firmware takes from the motor inductance and its difference.
-* **Iq:** the saturation of the q axis. Without the knee Lq halves at |iq| = Iq.
-* **Ik:** the knee of the q axis. Below it Lq stays nearly flat, and above it 1 / Lq grows about linearly with |iq|. Many motors follow that better than saturation from zero current. 0 is no knee. It stays below Iq, as otherwise d psi_q / d iq turns negative at high current.
-* **Id:** the saturation of the d axis around the magnet flux. Positive id saturates and negative id relieves it.
-* **Ix:** the cross saturation. Negative id raises Lq. As the flux is reciprocal, d psi_d / d iq = d psi_q / d id, the same parameter sets the drop of psi_d with iq. The exact integral of that has a log, and the last term is within 4 % of it until Lq has halved.
-* **Ixx:** the cross saturation with id of either sign: Lq halves at |id| = Ixx. On motors where both negative and positive id saturate the iron of the q axis, Lq falls with id on both sides, which Ix alone cannot follow. By reciprocity it makes Ld fall with iq. The configuration holds it only with Lq falling, so a fit where Lq would rise with id^2 leaves it off.
+* **Lq0 and Ld0:** the inductances of the model at zero current, the best fit over all currents. 0 takes them from the motor inductance and its difference.
+* **Floor f:** the part of Lq0 that does not saturate, as the leakage of the slots and the end windings runs mostly in air.
+* **Iq:** the saturation of the q axis. At id = 0 the part of Lq above the floor halves at |iq| = Iq, and at high current 1 / Lq of that part grows linearly with |iq|.
+* **Iqx:** how id moves the q current where Lq saturates.
+* **Ix and Ixx:** the cross saturation, how id changes Lq, linearly and with id^2. The sign of Ixx is that of its term, so Lq can fall with id of either sign.
+* **Id and Idd:** the saturation of the d axis around the magnet flux, linearly and with id^2, the sign of Idd as for Ixx.
 
-Each current is 0 when off. The configuration holds up to 3000 A, above which the term is off. The denominators are limited to 0.5, as beyond the measured currents they can reach zero. Each control cycle the model takes one division, with the knee a square root, and Ixx adds five multiplications.
+psi_x, the drop of psi_d with iq, is minus the change with id of the co-energy of the q axis, Lq0 * (f / 2 + (1 - f) / (r + a)) * iq^2. The flux is then reciprocal, d psi_d / d iq = d psi_q / d id, also in the incremental inductances that the firmware takes from the model.
+
+Each current is 0 when off. The firmware limits a and the denominator of Ld to 0.3, and the fit keeps them above 0.35 out to 1.5 times the measured current. Each control cycle the model takes a square root and a division.
 
 ### MTPA in the Firmware
 
@@ -181,26 +186,11 @@ The package shows the angle where it settles, and the torque that it loses on th
 
 The summary under the status gives:
 
-* The largest errors of the model at the measured points with id <= 0, the side that the firmware runs on and that Id is fitted to.
-* Ix from psi_d alone, which should agree with the fitted one. When they differ a lot the model or the measurement does not hold.
+* Lq0 and Ld0 of the model against the inductances at zero current.
+* The largest errors of the model at the measured points with id <= 0, the side that the firmware runs on and that the model is fitted to.
 * How much torque the firmware MTPA with the model loses on the map, and the observer angle error with the inductance of the model along that MTPA path.
 * How close the incremental inductances of the model are to those of the map along that path.
 * The bandwidth of the current controllers on the map with Kp of each axis from the incremental inductances of the model, next to that with the same Kp for both axes. That is the Current Controller Kp bit of the saturation compensation, which Apply does not change.
-
-### Floor of Lq
-
-A prototype, not in the firmware yet. Part of Lq0, Ll = floor * Lq0, does not saturate, as the leakage of the slots and the end windings runs mostly in air. Only the rest, the iron part, saturates as above and changes with id:
-
-```
-Ll    = floor * Lq0
-Lq    = Ll + (Lq0 - Ll) / (1 + (sqrt(iq^2 + Ik^2) - Ik) / Iq + id / Ix + (id / Ixx)^2)
-psi_f = psi_q - Ll * iq
-psi_d = psi_m + Ld * id - psi_f * (psi_f + (Lq0 - Ll) * iq) * (1 / Ix + 2 * id / Ixx^2) / (4 * (Lq0 - Ll))
-```
-
-A floor of 0 is the model above. With a floor the knee current can reach Iq, where the iron flux levels off to a constant, as in iron that saturates through. Without it the incremental Lq of the model falls towards zero above the measured currents.
-
-The package looks for it in the firmware as foc_sat_lq_floor, a part of Lq0 shown in %. When the firmware has it, the fit includes it and Apply writes it. Otherwise Apply keeps the fit without it, and the summary adds what the fit with the floor would give, with its parameters in the CSV as floor_fit_*.
 
 ## How It Works
 
@@ -323,31 +313,15 @@ Each is the slope at zero of a cubic through zero, fitted to the flux on its axi
 
 #### Model Fit
 
-The fit is by least squares:
+The fit is least squares of psi_d and psi_q at the points with id <= 0 by Levenberg-Marquardt, from three starts. It runs a part at a time, so the UI stays responsive. The flux linkage only scales it, and the configured inductances count only when those at zero current were not measured, so it does not run again when the configuration changes. Constraints keep the model safe where the firmware uses it:
 
-* Lq0 and Ld0 are held at those that the firmware will use: the ones at zero current from the table, which Apply writes, or the configured ones when they were not measured.
-* For a given knee current, Lq0 / Lq - 1 is linear in 1 / Iq, 1 / Ix and 1 / Ixx^2, and with the cross terms Ld0 / Ld - 1 in 1 / Id.
-* The cross terms also set the drop of psi_d with iq, so they are fitted to that at id <= 0 as well. That needs Ld, so the fit runs twice, the second time with Id from the first. Fitted to psi_q alone they were far from psi_d on a motor where the change of psi_q with id is small.
-* Id is fitted to negative id only, where MTPA, field weakening and the observer run, and is positive or off. A motor where only positive id saturates then gets it off, as one Id term cannot follow both sides, and a fit over both was wrong on the side that matters.
-* The knee current is searched for up to 1.5 times the largest current, with that fit for each. With noise on the map the knee current and Iq trade against each other, so the knee can vary between runs while the curve of Lq stays close.
-* Weights turn the residuals into residuals of the flux, and the lowest currents are left out.
-* A firmware without Ixx, or without the knee current, gets a fit without it.
-* Ix is also fitted to the drop of psi_d alone, with Ixx of the fit, for the summary.
+* With gain scheduling, Kp of each axis follows the incremental inductance of the model. Along each measured ray that stays below 1.1 times the slope of the measured flux plus twice its standard error, which comes from the noise between neighbouring bins, as a higher Kp than the motor has can make the current controllers unstable.
+* Out to 1.5 times the measured current, with id from -1.5 to 0.5 times it, the denominators stay above 0.35, the incremental inductances above 3 % of Ld0 and 2 % of Lq0 and the inductance matrix positive definite, so the observer, MTPA and the current controllers never see a flux that turns back. A finer grid checks that at the end, and the fit runs again with the points that fail.
+* Lq0 stays within 0.3 to 3 times the inductance at zero current, Ld0 within 0.3 to 6 times, and the floor below 80 %.
 
-On test maps of several shapes the knee brought the error of the incremental q axis inductance from 30-50 % down to 2-8 %, and halved the observer error or better. A very sharp knee it follows only partly. Ixx halved the largest error of psi_d on the two motors it was tried on.
+Without the d axis only Lq0, the floor and Iq are fitted.
 
-The incremental inductances are derivatives of the fit, so they are less accurate than the fluxes. On a test map where Lq stays flat until a knee, the Lqq of the model was up to 14 % from the map at the highest current, while the flux was within 4 %. Gain scheduling then kept the bandwidth within 0.96-1.14 times the tuned one, against 0.8-2.5 times without it. Without the knee current the Lqq of the model was up to 42 % from the map there.
-
-#### Floor Fit
-
-The fit searches the floor in steps of 5 % and then 1 %, below the lowest Lq of the points. It keeps it when it is at least 5 % and lowers the flux residuals by at least 10 %, as a floor fits any map a little better by taking up some of the noise, of the error of Lq0, or of a shape that differs from the model. That takes the fit on a desktop from about 30 to about 140 ms.
-
-On test maps with a 40 % floor and the iron part shaped as the saturated flux observer of [bldc PR 1033](https://github.com/vedderb/bldc/pull/1033), the fit found a floor of 22-32 %:
-
-* Where the map reached Lq = 0.55 Lq0, the observer angle error fell from 0.6-0.9° to 0.2-0.3°, and the error of the incremental Lq from 34 % to 10 %. At 1.5 times the largest measured current that was 15-17 % low instead of 56 %.
-* Where the map reached only Lq = 0.67 Lq0, it found the floor with 0.3 % noise on the map but not with 1 %.
-* A floor under iron that saturates with a sharper knee, or as tanh, was found too low or not at all, as the knee of the model cannot follow those. So was a floor that changes with id as much as the iron does.
-* On test maps without a floor it kept none.
+On 85 simulated motors, from hub motors to the traction motors of cars, measured as this package does, the flux of the model was within 0.07 % of the flux linkage RMS in the median and 4 % on the worst. On the traction motors the firmware MTPA with it lost up to 1 % of the torque against the best angle of the map, or needed up to 2.6 % more copper loss for the same torque, and about 0.1 % in the median.
 
 ## Native Library
 

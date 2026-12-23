@@ -34,7 +34,6 @@
         <file>wheelie_limiter/wheelie_limiter.vescpkg</file>
         <file>wheel-e/wheel-e.vescpkg</file>
         <file>mt6701_config/mt6701_config.vescpkg</file>
-        <file>mtpa_sweep/mtpa_sweep.vescpkg</file>
         <file>standstill_sat/standstill_sat.vescpkg</file>
         <file>sat_detect/sat_detect.vescpkg</file>
         <file>sampled_data/sampled_data.vescpkg</file>
