@@ -33,7 +33,7 @@ typedef struct {
 } hfi_cal_points_t;
 
 // Bytes of memory that the measurement under load needs
-#define HFI_CAL_SCRATCH 340
+#define HFI_CAL_SCRATCH 368
 
 typedef struct hfi_fixture hfi_fixture_t;
 // At k=0 supply the first command. After each V7 return the next

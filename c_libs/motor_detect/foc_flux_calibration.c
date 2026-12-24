@@ -130,7 +130,14 @@ static __attribute__((noinline)) foc_flux_result align(foc_flux_test_t *t, float
 		float dead = (t->high_v - r * t->high_i) * .5625e6f * t->dt / bus;
 		if (!(i - t->low_i > .20f * t->high && t->high_i - i > .20f * t->high &&
 				r > .125f * t->initial_r && r < 1.25f * t->initial_r && dead > 0.f && dead < 2.f)) {
-			return FLUX_INCONCLUSIVE;
+			if (!(t->high < .25f * t->current)) {
+				return FLUX_INCONCLUSIVE;
+			}
+			// The reluctance of this rotor allows too little current here to tell the resistance
+			// from the voltage that the bridge loses. The detection had more.
+			r = t->initial_r;
+			dead = clip_f((t->high_v - r * t->high_i) * .5625e6f * t->dt / bus, .05f, 1.f);
+			t->high_m = t->low_m + r * (t->high_i - t->low_i);
 		}
 		t->resistance = r;
 		t->dead_us = dead;
@@ -266,7 +273,9 @@ static __attribute__((noinline)) foc_flux_result swing(foc_flux_test_t *t, float
 	// build. Give a ramp that still rises freely up to 8 ms to reach the
 	// upper crossing. Resistance flattens a ramp that cannot get there.
 	bool late = n >= 84 && (t->edge > 1 || n >= 8 * t->ms || di * n < .5f * i);
-	if (!t->turn && (i + max_f(0.f, lead * di) > peak || late)) {
+	// The first ramp can pass its peak some way where the iron saturates at once, to reach that crossing.
+	float next = i + max_f(0.f, lead * di);
+	if (!t->turn && ((next > peak && (t->edge > 1 || next > .88f * t->current)) || late)) {
 		t->turn = n;
 		t->extended |= n > 84;
 	}
