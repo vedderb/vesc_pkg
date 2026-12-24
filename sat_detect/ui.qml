@@ -1077,6 +1077,8 @@ Item {
             return false
         }
         var get = n => mMcConf.getParamDouble(n)
+        // The detection leaves the start as it was, and the next write would then show that the firmware truncated it
+        mMcConf.updateParamDouble("foc_sl_erpm_start", Math.min(get("foc_sl_erpm_start"), 0.9 * get("foc_sl_erpm")), null)
         if (first) {
             // The ERPM where the back-EMF is 0.42 and 2.4 V, within those of the motor types. These voltages are
             // about what the motor types have on typical motors.
