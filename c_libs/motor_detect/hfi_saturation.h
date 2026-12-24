@@ -44,7 +44,10 @@ typedef struct {
 #define HFI_SAT_POINTS 4
 #define HFI_SAT_TERMS 2
 // Largest d current as a fraction of the q current.
-#define HFI_SAT_BIAS_MAX 1.f
+#define HFI_SAT_BIAS_MAX 1.5f
+// Negative d current is for rotors with much reluctance torque. Their saliency turns with the load, and a
+// carrier that turns with it by this angle at the largest q current of the profile keeps the response strong.
+#define HFI_SAT_TILT .5f
 
 // Result of the free-shaft test. Keep the current with the profile.
 typedef struct {

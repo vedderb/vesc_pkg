@@ -266,9 +266,9 @@ static int drive(void *arg, const foc_raw_sample_t *x) {
 	bool flux = d->op == OP_FLUX, sat = d->op == OP_SAT;
 	// Braking starts with the last probe current still in the winding.
 	// The response under load is measured at the whole load current,
-	// with the carrier on top.
+	// with the carrier on top, and falls from there at its end.
 	float limit = (flux || sat ? .96f : probe || p.mode == HFI_END ? .90f : .49f) * cfg->current;
-	if (open) {
+	if (open || (p.mode == HFI_END && !flux && !sat && d->est.open)) {
 		limit = min_l(1.25f * d->load, .98f * d->rd.abs_max);
 	}
 	float bus = x->bus, v_bus = x->v_bus, alpha, beta;
@@ -448,7 +448,9 @@ static unsigned prepare(data *d) {
 		return rd_limited(&d->rd, WHY_LOW, current, 32.f * info->amps_per_count);
 	}
 	d->cfg.current = current;
-	d->load = reference_current(d->limit);
+	// A winding with much resistance takes most of the voltage. The profile then ends where the carrier
+	// still fits beside it.
+	d->load = reference_current(min_l(d->limit, .8f * OPEN_BASE(d) * room / d->r));
 	d->drive_current = !hfi ? current : d->load;
 	if (d->op == OP_SAT) {
 		return HFI_CAL_OK;

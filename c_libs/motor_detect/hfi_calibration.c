@@ -19,6 +19,9 @@
 // stuck come and go.
 #define CAL_ALIGN_CURRENT .30f
 #define CAL_RAMP .12f
+// Above this part of the current where the reluctance outweighs the magnets, the rotor would come to rest
+// beside the current.
+#define CAL_ALIGN_FLUX .7f
 #define CAL_HOLD 1.f
 #define CAL_SETTLE .5f
 #define CAL_QUIET .05f
@@ -46,6 +49,12 @@
 #define CAL_STAY 6
 #define CAL_WAVES 3
 #define CAL_IDLE (4 * CAL_STAY)
+// With negative d current, the parts that a point can take, how near to
+// its own the d current has to be, in steps, and the periods it has to
+// get there.
+#define CAL_PARTS 40
+#define CAL_NEAR_D .5f
+#define CAL_RISE 400
 // Steps that a wave adds to its point when the current gets there.
 #define CAL_GROWN 8.f
 // The most periods that it may take.
@@ -78,6 +87,14 @@
 // A motor that keeps less saliency than this along its profile is tried
 // with a least d current as well, which is there without load.
 #define CAL_ENOUGH .08f
+// Half of the d current does when it keeps this much of the saliency, and
+// this much at least.
+#define CAL_KEEP .667f
+#define CAL_KEEP_LEAST .12f
+// Where the torque of the reluctance is this much of that of the magnets,
+// negative d current takes less current for the same torque.
+#define CAL_RELUCTANCE 1.5f
+#define CAL_RELUCTANCE_BIAS -1.25f
 
 typedef struct {
 	hfi_vec_t p, q, r; // Sums of d r, d conj(r) and r^2 over the flux steps r
@@ -99,10 +116,11 @@ typedef struct {
 	float step, bias;
 	float least; // d current that stays without q current
 	cal_bin_t idle; // The response without q current
-	float volts;
+	float volts, carrier;
 	float moved, top; // Momentum that the rotor has from this point, and gets each way
 	float had; // Steps that the point had when it began
 	float was; // The q current a period ago
+	hfi_vec_t from; // Takes twice the angle of the pole out of the response
 	int level, way, waves, rest;
 	bool closing, done;
 	cal_bin_t bin[2][HFI_SAT_POINTS];
@@ -227,7 +245,8 @@ static hfi_drive_t pull_step(hfi_fixture_t *d, void *pattern, int k) {
 	}
 	ahead *= CAL_LEAD;
 	float at = o->to - s->angle - (ahead > CAL_BAND ? CAL_BAND : ahead < -CAL_BAND ? -CAL_BAND : ahead);
-	level *= CAL_ALIGN_CURRENT * d->cfg->current;
+	const hfi_settings_t *c = d->cfg;
+	level *= min_f(CAL_ALIGN_CURRENT * c->current, CAL_ALIGN_FLUX * c->flux / (c->lq - c->ld + 1e-9f));
 	return (hfi_drive_t){.mode = HFI_PROBE, .id = level * cosf(at), .iq = level * sinf(at)};
 }
 
@@ -257,6 +276,10 @@ static inline hfi_vec_t conj_v(hfi_vec_t a) {
 	return (hfi_vec_t){a.x, -a.y};
 }
 
+static hfi_vec_t unit(float angle) {
+	return (hfi_vec_t){cosf(angle), sinf(angle)};
+}
+
 // Whether a point of the profile has its steps for either sign.
 static bool load_full(const cal_load_t *o, int level) {
 	return o->bin[0][level - 1].w > CAL_MIN_STEPS && o->bin[1][level - 1].w > CAL_MIN_STEPS;
@@ -265,6 +288,41 @@ static bool load_full(const cal_load_t *o, int level) {
 // The steps that a point has for both signs together.
 static float load_steps(const cal_load_t *o, int level) {
 	return o->bin[0][level - 1].w + o->bin[1][level - 1].w;
+}
+
+// The d current that belongs to a q current, both in steps. Its share of the q current grows up to the last
+// point, as in use.
+static float load_d(const cal_load_t *o, float q) {
+	float along = fabsf(q) < HFI_SAT_POINTS ? fabsf(q) : HFI_SAT_POINTS;
+	float id = o->bias * along * along * (1.f / HFI_SAT_POINTS);
+	return o->bias < 0.f ? id : max_f(id, o->least / o->step);
+}
+
+// Add the steps since the last period to a point.
+static void load_count(const cal_load_t *o, cal_bin_t *b, const hfi_sat_t *s, float q) {
+	hfi_vec_t p = mul(s->sum[0], o->from), r = mul(s->sum[2], o->from);
+	b->p.x += p.x;
+	b->p.y += p.y;
+	b->q.x += s->sum[1].x;
+	b->q.y += s->sum[1].y;
+	b->r.x += r.x;
+	b->r.y += r.y;
+	b->w += s->pole_sq;
+	b->at += s->pole_sq * fabsf(q);
+}
+
+static void load_next(hfi_sat_t *s) {
+	s->sum[0] = s->sum[1] = s->sum[2] = (hfi_vec_t){0};
+	s->pole_sq = 0.f;
+}
+
+// Let the current fall before the bridge brakes. It can swing through zero on the way.
+static hfi_drive_t load_rest(hfi_fixture_t *d, cal_load_t *o, int k) {
+	const hfi_sat_t *s = d->state;
+	float left = s->current.x * s->current.x + s->current.y * s->current.y;
+	o->rest = left < .0625f * d->cfg->current * d->cfg->current ? o->rest - 1 : CAL_REST;
+	bool end = !o->rest || k >= 2 * CAL_PERIODS_MAX;
+	return (hfi_drive_t){.mode = end ? HFI_END : HFI_OPEN, .volts = o->volts};
 }
 
 // Reverse the q current between either sign of each point of the profile,
@@ -284,28 +342,12 @@ static hfi_drive_t load_step(hfi_fixture_t *d, void *pattern, int k) {
 	// The steps since the last period belong to the present current,
 	// unless it is on its way.
 	if (n <= HFI_SAT_POINTS && fabsf(q - o->was) < CAL_NEAR && !o->rest) {
-		cal_bin_t *b = n ? &o->bin[q < 0.f][n - 1] : &o->idle;
-		b->p.x += s->sum[0].x;
-		b->p.y += s->sum[0].y;
-		b->q.x += s->sum[1].x;
-		b->q.y += s->sum[1].y;
-		b->r.x += s->sum[2].x;
-		b->r.y += s->sum[2].y;
-		b->w += s->pole_sq;
-		b->at += s->pole_sq * fabsf(q);
+		load_count(o, n ? &o->bin[q < 0.f][n - 1] : &o->idle, s, q);
 	}
 	o->was = q;
-	s->sum[0] = s->sum[1] = s->sum[2] = (hfi_vec_t){0};
-	s->pole_sq = 0.f;
+	load_next(s);
 	if (o->rest) {
-		// Let the current fall before the bridge brakes.
-		float left = s->current.x * s->current.x + s->current.y * s->current.y;
-		if (o->rest > 1) {
-			o->rest--;
-		} else if (left < .0625f * d->cfg->current * d->cfg->current || k >= 2 * CAL_PERIODS_MAX) {
-			return (hfi_drive_t){.mode = HFI_END};
-		}
-		return (hfi_drive_t){.mode = HFI_OPEN, .volts = o->volts};
+		return load_rest(d, o, k);
 	}
 	// Momentum that the rotor has from this point of the profile, in
 	// steps of the profile times periods.
@@ -343,9 +385,55 @@ static hfi_drive_t load_step(hfi_fixture_t *d, void *pattern, int k) {
 		return (hfi_drive_t){.mode = HFI_OPEN, .volts = o->volts};
 	}
 	// The d current follows the q current that flows, as it does in use.
-	float along = fabsf(q) < HFI_SAT_POINTS ? fabsf(q) : HFI_SAT_POINTS;
-	return (hfi_drive_t){.mode = HFI_OPEN, .id = max_f(o->bias * along * o->step, o->least),
+	return (hfi_drive_t){.mode = HFI_OPEN, .id = load_d(o, q) * o->step,
 			.iq = o->way * o->level * o->step, .volts = o->volts};
+}
+
+// One point of the profile with negative d current. That pushes a free rotor away from it, so this is short.
+// The d current rises first and stays. Then the q current has the one sign, the other for twice as long, and the
+// first again until the rotor is at rest.
+static hfi_drive_t part_step(hfi_fixture_t *d, void *pattern, int k) {
+	cal_load_t *o = pattern;
+	hfi_sat_t *s = d->state;
+	float q = (s->axis.x * s->current.y - s->axis.y * s->current.x) / o->step;
+	float id = (s->axis.x * s->current.x + s->axis.y * s->current.y) / o->step, to = load_d(o, o->level);
+	bool near = fabsf(id - to) < CAL_NEAR_D;
+	if (!o->rest) {
+		if (k < CAL_IDLE) {
+			load_count(o, &o->idle, s, q);
+		} else if (o->waves && near && fabsf(q - o->was) < CAL_NEAR && fabsf(fabsf(q) - o->level) < .5f) {
+			load_count(o, &o->bin[q < 0.f][o->level - 1], s, q);
+		}
+	}
+	o->was = q;
+	load_next(s);
+	if (o->rest) {
+		return load_rest(d, o, k);
+	}
+	hfi_drive_t drive = {.mode = HFI_OPEN, .volts = o->volts};
+	if (k < CAL_IDLE) {
+		return drive;
+	}
+	drive.id = to * o->step;
+	if (!o->waves) {
+		if (!near && k < CAL_IDLE + CAL_RISE) {
+			return drive;
+		}
+		o->waves = 1;
+	} else {
+		o->moved += q;
+		if (o->way * o->moved >= (o->waves > 2 ? 0.f : o->top)) {
+			o->way = -o->way;
+			o->waves++;
+		}
+		if (o->waves > 3 || k >= CAL_PERIODS_MAX) {
+			o->rest = CAL_REST;
+			drive.id = 0.f;
+			return drive;
+		}
+	}
+	drive.iq = o->way * o->level * o->step;
+	return drive;
 }
 
 // From d = G0 r + G2 conj(r), the two sums are P = G0 R + G2 W and
@@ -354,7 +442,7 @@ static hfi_drive_t load_step(hfi_fixture_t *d, void *pattern, int k) {
 // far the other way for negative, so seen from the pole the response
 // across it is half the difference of the two.
 
-static bool load_sum(const cal_load_t *o, cal_turn_t *sum, float *weakest, hfi_vec_t from) {
+static bool load_sum(const cal_load_t *o, cal_turn_t *sum, float *weakest) {
 	*weakest = 1.f;
 	for (int k = 0; k < HFI_SAT_POINTS; k++) {
 		hfi_vec_t g[2];
@@ -366,13 +454,18 @@ static bool load_sum(const cal_load_t *o, cal_turn_t *sum, float *weakest, hfi_v
 				return false;
 			}
 			hfi_vec_t qr = mul(b->q, b->r), pr = mul(b->p, conj_v(b->r));
-			g[i] = mul((hfi_vec_t){(b->p.x * b->w - qr.x) / det, (b->p.y * b->w - qr.y) / det}, from);
+			g[i] = (hfi_vec_t){(b->p.x * b->w - qr.x) / det, (b->p.y * b->w - qr.y) / det};
 			g0 += (b->q.x * b->w - pr.x) / det;
 			g2 += sqrtf(g[i].x * g[i].x + g[i].y * g[i].y);
 			at += .5f * b->at / b->w;
 		}
-		sum->turn[k].x += (g[0].x + g[1].x) / g0;
-		sum->turn[k].y += (g[0].y - g[1].y) / g0;
+		hfi_vec_t turn = {(g[0].x + g[1].x) / g0, (g[0].y - g[1].y) / g0};
+		if (o->bias < 0.f) {
+			// The carrier is tilted in proportion to the q current.
+			turn = mul(turn, unit(-2.f * HFI_SAT_TILT * at * (1.f / HFI_SAT_POINTS)));
+		}
+		sum->turn[k].x += turn.x;
+		sum->turn[k].y += turn.y;
 		sum->at[k] += at;
 		float saliency = 2.f * g2 / (g0 + g2);
 		if (saliency < *weakest) {
@@ -424,9 +517,66 @@ static void report(const cal_turn_t *sum, hfi_cal_points_t *out) {
 	out->count = sum->count;
 }
 
+// From the scan to the drive under load
+static bool load_drive(hfi_fixture_t *d, cal_load_t *o, hfi_drive_t (*step)(hfi_fixture_t *, void *, int)) {
+	hfi_sat_t *s = d->state;
+	o->from = unit(-2.f * s->angle);
+	hfi_sat_set_volts(s, o->carrier);
+	turn_carrier(s);
+	load_next(s);
+	bool done = d->execute(d, step, o);
+	s->open = false;
+	return done;
+}
+
+// Measure the points one at a time in parts, and find the rotor again before each. north is the sign of the
+// response of the pole, which tells the ends of the line apart when the rotor moved far.
+static bool load_parts(hfi_fixture_t *d, cal_load_t *o, float north) {
+	hfi_sat_t *s = d->state;
+	float pole = s->angle;
+	int way = 1;
+	for (o->level = HFI_SAT_POINTS; o->level; o->level--) {
+		o->top = .5f * CAL_STAY * o->level;
+		for (int i = 0; !load_full(o, o->level); i++) {
+			if (i == CAL_PARTS) {
+				return true;
+			}
+			if (o->waves) {
+				if (!scan(d)) {
+					return false;
+				}
+				bool other;
+				float moved = fold(s->angle - pole, &other);
+				if (s->snr > HFI_SAT_POLE_CONFIDENCE && (other ? -s->pole : s->pole) * north < 0.f) {
+					moved += moved > 0.f ? -(float)M_PI : (float)M_PI;
+				}
+				pole += moved;
+				utils_norm_angle_rad_call(&pole);
+				s->angle = pole;
+			}
+			// What a part leaves of the motion, the next one begins with the other sign
+			o->way = way;
+			way = -way;
+			o->waves = o->rest = 0;
+			o->moved = o->was = 0.f;
+			const cal_bin_t *b = &o->bin[0][o->level - 1], *c = &o->bin[1][o->level - 1];
+			float had[2] = {b->w, c->w};
+			if (!load_drive(d, o, part_step)) {
+				return false;
+			}
+			if (min_f(b->w - had[0], c->w - had[1]) < CAL_WAVES * CAL_GROWN) {
+				// The current did not get there
+				o->top *= 2.f;
+			}
+		}
+	}
+	o->done = true;
+	return true;
+}
+
 // Measure under load with the rotor at the angle that the estimator has,
 // and add the result to the sum.
-static hfi_cal_result_t load(hfi_fixture_t *d, float bias, float least, cal_turn_t *sum, float *weakest) {
+static hfi_cal_result_t load(hfi_fixture_t *d, float bias, float least, float north, cal_turn_t *sum, float *weakest) {
 	_Static_assert(sizeof(cal_load_t) <= HFI_CAL_SCRATCH, "The load test needs more scratch");
 	cal_load_t *op = (cal_load_t *)d->scratch;
 	hfi_sat_t *s = d->state;
@@ -434,18 +584,11 @@ static hfi_cal_result_t load(hfi_fixture_t *d, float bias, float least, cal_turn
 			.step = d->load * hfi_sat_span(bias, least) * (1.f / HFI_SAT_POINTS)};
 	// The carrier is the unit of the measurement. It has to fit beside
 	// the voltage that drives the current.
-	hfi_sat_set_volts(s, min_f(s->volts, d->carrier));
-	turn_carrier(s);
-	s->sum[0] = s->sum[1] = s->sum[2] = (hfi_vec_t){0};
-	s->pole_sq = 0.f;
-	bool done = d->execute(d, load_step, op);
-	s->open = false;
-	if (!done) {
+	op->carrier = min_f(s->volts, d->carrier);
+	if (!(bias < 0.f ? load_parts(d, op, north) : load_drive(d, op, load_step))) {
 		return HFI_CAL_ABORTED;
 	}
-	hfi_vec_t from = mul(s->axis, s->axis);
-	from.y = -from.y;
-	bool fit = op->done && load_sum(op, sum, weakest, from);
+	bool fit = op->done && load_sum(op, sum, weakest);
 	if (fit) {
 		// What an estimate on the pole has along the profile, and
 		// without q current.
@@ -457,9 +600,8 @@ static hfi_cal_result_t load(hfi_fixture_t *d, float bias, float least, cal_turn
 		float det = b->w * b->w - (b->r.x * b->r.x + b->r.y * b->r.y);
 		if (b->w > .25f * CAL_MIN_STEPS && det > .1f * b->w * b->w) {
 			hfi_vec_t qr = mul(b->q, b->r), pr = mul(b->p, conj_v(b->r));
-			hfi_vec_t g = mul((hfi_vec_t){(b->p.x * b->w - qr.x) / det, (b->p.y * b->w - qr.y) / det}, from);
-			float g0 = (b->q.x * b->w - pr.x) / det;
-			left = 2.f * g.x / (g0 + g.x);
+			float g2 = (b->p.x * b->w - qr.x) / det, g0 = (b->q.x * b->w - pr.x) / det;
+			left = 2.f * g2 / (g0 + g2);
 			if (left < *weakest) {
 				*weakest = left;
 			}
@@ -569,16 +711,13 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 	if (polar) {
 		pole = first = s->angle;
 	}
-	static const float bias[] = {0.f, .3f, .6f, .6f, .6f, 1.f, 1.f}, least[] = {0.f, 0.f, 0.f, .3f, .6f, .3f, .6f};
 	utils_norm_angle_rad_call(&pole);
 	cal_turn_t sum = {0};
-	for (unsigned i = 0; i < sizeof(bias) / sizeof(bias[0]) && best < CAL_STRONG; i++) {
-		// A rotor found by its pole vector has only the saliency that the
-		// d current makes. What its slots add to the response turns the
-		// estimate the more the less of it there is.
-		if (i > 2 && !polar && best >= CAL_ENOUGH) {
-			break;
-		}
+	// The least d current that keeps most of the saliency. A motor that has
+	// too little with all of it gets a part that stays without load.
+	static const float bias[] = {0.f, .3f, .6f, .6f}, least[] = {0.f, 0.f, 0.f, .6f};
+	bool reluctance = !polar && (d->cfg->lq - d->cfg->ld) * d->load > CAL_RELUCTANCE * d->cfg->flux;
+	for (int i = 0; i < 4 && best < (i < 3 ? CAL_STRONG : CAL_ENOUGH); i++) {
 		if (i) {
 			if (!scan(d)) {
 				return HFI_CAL_ABORTED;
@@ -591,19 +730,23 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 		}
 		s->angle = pole;
 		cal_turn_t one = {0};
-		hfi_cal_result_t code = load(d, bias[i], least[i], &one, &weakest);
-		if (code == HFI_CAL_FIT && i > 2) {
+		float share = reluctance ? CAL_RELUCTANCE_BIAS : bias[i];
+		hfi_cal_result_t code = load(d, share, least[i], cal.invert ? -1.f : 1.f, &one, &weakest);
+		if (code == HFI_CAL_FIT && !reluctance && i != 2) {
+			best = i == 3 ? best : 0.f;
 			continue;
 		}
 		if (code) {
 			return code;
 		}
-		// Only a strong motor runs without d current.
-		if (i < 2 || weakest > best) {
+		if (i != 2 || !(best > weakest || (best > CAL_KEEP * weakest && best > CAL_KEEP_LEAST))) {
 			best = weakest;
-			cal.bias = bias[i];
+			cal.bias = share;
 			cal.floor = least[i];
 			sum = one;
+		}
+		if (reluctance) {
+			break;
 		}
 	}
 	for (int i = 1; i < CAL_PLACES; i++) {
@@ -625,7 +768,7 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 		float floor = cal.floor;
 		pole = s->angle = next;
 		cal_turn_t one = {0};
-		hfi_cal_result_t code = load(d, cal.bias, floor, &one, &weakest);
+		hfi_cal_result_t code = load(d, cal.bias, floor, north, &one, &weakest);
 		if (code == HFI_CAL_FIT) {
 			break;
 		}
