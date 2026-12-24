@@ -78,6 +78,15 @@ Item {
     property var rayNames: ["q axis", "45° ray", "d axis"]
     readonly property var calNames: ["", qsTr("LC-HFI"), qsTr("Flux Observer"), qsTr("Saturation Model")]
 
+    // The heating of the winding at the motor current limit in K/s. From a large motor that takes 450 A in practice
+    // and that the heating test measured at 0.321 K/s at 154.9 A.
+    readonly property real heatRate: 2.7
+    // The power loss of the detection before the heating test, which any motor takes
+    readonly property real heatLoss: 20
+    // [current, rise] of the heating test as it runs, and its result, see heat-run in the script
+    property var heatNow: []
+    property var heatRes: null
+
     // The motor types of the setup wizard of VESC Tool, with the power loss that sets the current limits and the
     // ERPM of the open loop and of sensorless operation that the detection takes
     readonly property var motorTypes: [
@@ -100,10 +109,30 @@ Item {
     readonly property var tempReadings: tempNames().map((n, k) => tempAt(k, tempRes))
     readonly property int tempGuess: guessTemp(tempReadings)
 
+    // The battery types of the firmware with their cell voltages, the input voltage and the limits of the input
+    // current of the hardware from temp-info, and the configured start of the cutoff
+    readonly property var batteryTypes: [
+        [qsTr("Li-ion"), 3.0, 4.2],
+        [qsTr("LiFePO4"), 2.6, 3.6],
+        [qsTr("Lead acid"), 2.1, 2.36]
+    ]
+    readonly property int batteryLead: 2
+    property real inputV: NaN
+    property var inputLimits: [-5000, 5000]
+    property real cutStart: 0
+
     // The steps of the full setup as [name, state, note], with state 0 waiting, 1 running, 2 done, 3 failed and 4
     // left out, and the step that runs, -1 when none does
     property var setupSteps: []
     property int setupStep: -1
+    readonly property int stepTemp: 0
+    readonly property int stepFirst: 1
+    readonly property int stepHeat: 2
+    readonly property int stepDetect: 3
+    readonly property int stepFlux: 4
+    readonly property int stepSat: 5
+    readonly property int stepLcHfi: 6
+    readonly property int stepBattery: 7
     property var setupArgs: null
     // The step waits for its calibration, which finish ends
     property bool setupCal: false
@@ -523,10 +552,18 @@ Item {
         fullHeight: true
         title: qsTr("Full Setup")
         acceptText: qsTr("Run setup")
+        acceptEnabled: cellsCheck.checked
         onAboutToShow: {
             tempRes = NaN
             tempNow = NaN
+            inputV = NaN
+            cutStart = mMcConf.getParamDouble("l_battery_cut_start")
             tempType = mMcConf.getParamEnum("m_motor_temp_sens_type")
+            batteryBox.currentIndex = mMcConf.getParamEnum("si_battery_type")
+            cellsBox.realValue = mMcConf.getParamInt("si_battery_cells")
+            inMaxBox.realValue = mMcConf.getParamDouble("l_in_current_max")
+            inMinBox.realValue = mMcConf.getParamDouble("l_in_current_min")
+            cellsCheck.checked = false
             tempRead.tries = 0
             tempRead.restart()
             sendCode("(temp-info)")
@@ -551,15 +588,29 @@ Item {
 
                 Hint {
                     text: qsTr("Detects the resistance, the inductance and the flux linkage as the setup wizard does, " +
-                               "which also sets the current limits and the controller gains. Then the Flux Observer and " +
-                               "Saturation Model calibrations run, and LC-HFI when chosen. Each result is written before " +
-                               "the next step, and a failed calibration is left out.")
+                               "which also sets the current limits and the controller gains. A heating test before that " +
+                               "finds the current that the motor takes. Then the Flux Observer and Saturation Model " +
+                               "calibrations run, and LC-HFI when chosen. Each result is written before the next step, " +
+                               "and a failed calibration is left out.")
                 }
 
                 SectionHeader { text: qsTr("Motor") }
 
+                Hint {
+                    text: qsTr("The motor should be cold. The heating test turns a current for up to 2 minutes and warms the " +
+                               "winding by a few degrees. The motor current limit that it sets is for bursts of about half " +
+                               "a minute, so the motor needs a temperature limit.")
+                }
+
+                CheckBox {
+                    id: lossCheck
+                    Layout.fillWidth: true
+                    text: qsTr("Set the power loss by hand, without the heating test")
+                }
+
                 ComboBox {
                     id: motorBox
+                    visible: lossCheck.checked
                     Layout.fillWidth: true
                     model: container.motorTypes.map(m => m[0])
                     currentIndex: 2
@@ -568,6 +619,7 @@ Item {
 
                 LabeledSpinBox {
                     id: lossBox
+                    visible: lossCheck.checked
                     Layout.fillWidth: true
                     label: qsTr("Max power loss")
                     decimals: 0
@@ -579,8 +631,79 @@ Item {
                 }
 
                 Hint {
+                    visible: lossCheck.checked
                     text: qsTr("The motor current limit is set to where the resistance of the motor loses this much, " +
                                "within what the controller allows.")
+                    color: container.muted
+                    font.pointSize: 10
+                }
+
+                SectionHeader { text: qsTr("Battery") }
+
+                ComboBox {
+                    id: batteryBox
+                    Layout.fillWidth: true
+                    model: container.batteryTypes.map(b => b[0])
+                    onActivated: cellsBox.realValue = container.guessCells()
+                    onCurrentIndexChanged: cellsCheck.checked = false
+                }
+
+                LabeledSpinBox {
+                    id: cellsBox
+                    Layout.fillWidth: true
+                    label: qsTr("Cells in series")
+                    decimals: 0
+                    realFrom: 1
+                    realTo: 255
+                    onRealValueChanged: cellsCheck.checked = false
+                }
+
+                Hint {
+                    text: container.cellsHint()
+                    color: container.muted
+                    font.pointSize: 10
+                }
+
+                Hint {
+                    visible: container.inputV < container.cutStart
+                    text: qsTr("The input voltage is below the configured battery cutoff of %1 V, which limits the " +
+                               "current of the setup. Use a charged battery, a higher supply voltage or a lower cutoff.")
+                            .arg(container.cutStart.toFixed(1))
+                    color: Utility.getAppHexColor("warningText")
+                }
+
+                // Too many damaged batteries come from a number of cells that nobody looked at
+                CheckBox {
+                    id: cellsCheck
+                    Layout.fillWidth: true
+                    text: qsTr("The battery has %1 cells in series").arg(cellsBox.realValue)
+                }
+
+                // The detection takes 0 A as the default of the firmware, so 0 is left out
+                LabeledSpinBox {
+                    id: inMaxBox
+                    Layout.fillWidth: true
+                    label: qsTr("Battery current max")
+                    decimals: 1
+                    realFrom: 0.1
+                    realTo: container.inputLimits[1]
+                    realStepSize: 5
+                    suffix: " A"
+                }
+
+                LabeledSpinBox {
+                    id: inMinBox
+                    Layout.fillWidth: true
+                    label: qsTr("Battery current regen")
+                    decimals: 1
+                    realFrom: container.inputLimits[0]
+                    realTo: -0.1
+                    realStepSize: 5
+                    suffix: " A"
+                }
+
+                Hint {
+                    text: qsTr("The currents that the battery and its BMS allow, divided by the number of motor controllers.")
                     color: container.muted
                     font.pointSize: 10
                 }
@@ -686,7 +809,7 @@ Item {
     Timer {
         id: stepTimer
         interval: 0
-        onTriggered: setupCal ? setupCalDone() : setupRun()
+        onTriggered: setupStep === stepHeat && heatRes ? setupHeatDone() : setupCal ? setupCalDone() : setupRun()
     }
 
     function sendCode(str) {
@@ -741,6 +864,10 @@ Item {
         }
         if (running && op > 0) {
             d.push(calNames[op])
+        }
+        if (setupStep === stepHeat && heatNow.length === 2) {
+            d.push(heatNow[0] > 0 ? qsTr("%1 A, %2 K warmer").arg(heatNow[0].toFixed(1)).arg(heatNow[1].toFixed(1)) :
+                                    qsTr("cooling, %1 K left").arg(heatNow[1].toFixed(1)))
         }
         if (running && tryNow > 0) {
             d.push(qsTr("try %1 at %2 % of the current").arg(tryNow + 1).arg(Math.round(scaleNow * 100)))
@@ -822,6 +949,25 @@ Item {
                 .arg(mMcConf.getParamDouble("l_temp_motor_start").toFixed(0)).arg(mMcConf.getParamDouble("l_temp_motor_end").toFixed(0))
     }
 
+    // The configured number when the input voltage fits it, else the guess of the setup wizard of VESC Tool
+    function guessCells() {
+        var type = batteryBox.currentIndex, vMin = batteryTypes[type][1], vMax = batteryTypes[type][2]
+        var cells = mMcConf.getParamInt("si_battery_cells")
+        if (isNaN(inputV) || (inputV >= cells * vMin && inputV <= cells * vMax)) {
+            return cells
+        }
+        return type === 0 && inputV > 39 && inputV < 51 ? 12 : Math.max(1, Math.ceil(inputV / vMax))
+    }
+
+    function cellsHint() {
+        if (isNaN(inputV)) {
+            return tempRead.running ? qsTr("Reading the input voltage") : qsTr("No input voltage from the script.")
+        }
+        var b = batteryTypes[batteryBox.currentIndex], lo = Math.ceil(inputV / b[2]), hi = Math.floor(inputV / b[1])
+        return qsTr("The input has %1 V, which is %2 V per cell.").arg(inputV.toFixed(1)).arg((inputV / cellsBox.realValue).toFixed(2)) +
+                (lo <= hi ? " " + qsTr("A battery with that voltage has %1 cells.").arg(lo === hi ? lo : lo + qsTr(" to ") + hi) : "")
+    }
+
     function setStep(k, state, note) {
         var s = setupSteps.slice()
         s[k] = [s[k][0], state, note]
@@ -829,11 +975,18 @@ Item {
     }
 
     function runSetup() {
-        setupArgs = {temp: tempType, loss: lossBox.realValue, erpm: motorTypes[motorBox.currentIndex].slice(2)}
-        setupSteps = [[qsTr("Temperature sensor"), 0, ""], [qsTr("Motor detection"), 0, ""], [calNames[opFlux], 0, ""],
-                      [calNames[opSat], 0, ""], [calNames[opLcHfi], lcHfiBox.checked ? 0 : 4, ""]]
+        var hand = lossCheck.checked
+        // The heating test finds the loss and the first detection the ERPM, when they are not set by hand
+        setupArgs = {temp: tempType, loss: lossBox.realValue, erpm: motorTypes[motorBox.currentIndex].slice(2),
+                     battery: batteryBox.currentIndex, cells: Math.round(cellsBox.realValue), inMin: inMinBox.realValue,
+                     inMax: inMaxBox.realValue}
+        setupSteps = [[qsTr("Temperature sensor"), 0, ""], [qsTr("Detection at %1 W").arg(heatLoss), hand ? 4 : 0, ""],
+                      [qsTr("Heating test"), hand ? 4 : 0, ""], [qsTr("Motor detection"), 0, ""],
+                      [calNames[opFlux], 0, ""], [calNames[opSat], 0, ""], [calNames[opLcHfi], lcHfiBox.checked ? 0 : 4, ""],
+                      [qsTr("Battery"), 0, ""]]
         setupStep = 0
         setupCal = false
+        heatRes = null
         stepTimer.start()
     }
 
@@ -859,15 +1012,20 @@ Item {
             return
         }
         setStep(k, 1, "")
-        if (k === 0) {
+        if (k === stepTemp) {
             setupTemp()
-        } else if (k === 1) {
-            if (!setupDetect()) {
+        } else if (k === stepFirst || k === stepDetect) {
+            if (!setupDetect(k)) {
                 return
             }
+        } else if (k === stepHeat) {
+            startHeat()
+            return
+        } else if (k === stepBattery) {
+            setupBattery()
         } else {
             setupCal = true
-            start([opFlux, opSat, opLcHfi][k - 2])
+            start([opFlux, opSat, opLcHfi][k - stepFlux])
             return
         }
         if (setupStep === k) {
@@ -885,7 +1043,7 @@ Item {
         mMcConf.updateParamEnum("m_motor_temp_sens_type", t, null)
         mCommands.setMcconfAck(true)
         // The firmware filters the temperature, and the detection takes it as the base of the compensation
-        for (var n = 0; n < 20 && setupStep === 0; n++) {
+        for (var n = 0; n < 20 && setupStep === stepTemp; n++) {
             tempNow = NaN
             sendCode("(temp-info)")
             Utility.sleepWithEventLoop(250)
@@ -893,34 +1051,102 @@ Item {
                 break
             }
         }
-        if (setupStep === 0) {
-            setStep(0, 2, tempNames()[t] + (isFinite(tempNow) && isFinite(tempAt(t, tempRes)) ? ", " + tempNow.toFixed(1) + " °C" : ""))
+        if (setupStep === stepTemp) {
+            setStep(stepTemp, 2, tempNames()[t] + (isFinite(tempNow) && isFinite(tempAt(t, tempRes)) ? ", " + tempNow.toFixed(1) + " °C" : ""))
         }
     }
 
-    function setupDetect() {
+    // Step k is the detection before the heating test or the one that sets the limits
+    function setupDetect(k) {
+        var first = k === stepFirst
         var r = ""
-        for (var t = 1; t <= 3 && setupStep === 1; t++) {
+        for (var t = 1; t <= 3 && setupStep === k; t++) {
             status.text = qsTr("Detecting the motor") + (t > 1 ? ", " + qsTr("try %1").arg(t) : "")
-            r = Utility.detectAllFoc(VescIf, false, setupArgs.loss, mMcConf.getParamDouble("l_in_current_min"),
-                                     mMcConf.getParamDouble("l_in_current_max"), setupArgs.erpm[0], setupArgs.erpm[1])
+            r = Utility.detectAllFoc(VescIf, false, first ? heatLoss : setupArgs.loss, setupArgs.inMin, setupArgs.inMax,
+                                     setupArgs.erpm[0], setupArgs.erpm[1])
             if (r.startsWith("Success!")) {
                 break
             }
         }
-        if (setupStep !== 1) {
+        if (setupStep !== k) {
             return false
         }
         if (!r.startsWith("Success!")) {
-            setStep(1, 3, r.replace("Detection failed. Reason:\n", ""))
+            setStep(k, 3, r.replace("Detection failed. Reason:\n", ""))
             setupEnd(qsTr("Setup stopped: the motor detection failed"))
             return false
         }
         var get = n => mMcConf.getParamDouble(n)
-        setStep(1, 2, qsTr("R %1 mΩ, L %2 µH, λ %3 mWb, %4 A").arg((get("foc_motor_r") * 1e3).toFixed(2))
+        if (first) {
+            // The ERPM where the back-EMF is 0.42 and 2.4 V, within those of the motor types. These voltages are
+            // about what the motor types have on typical motors.
+            var erpm = 60 / (2 * Math.PI * get("foc_motor_flux_linkage"))
+            setupArgs.erpm = [clip(0.42 * erpm, 300, 1400), clip(2.4 * erpm, 2000, 4000)]
+        }
+        setStep(k, 2, qsTr("R %1 mΩ, L %2 µH, λ %3 mWb, %4 A").arg((get("foc_motor_r") * 1e3).toFixed(2))
                 .arg((get("foc_motor_l") * 1e6).toFixed(2)).arg((get("foc_motor_flux_linkage") * 1e3).toFixed(3))
                 .arg(get("l_current_max").toFixed(0)))
         return true
+    }
+
+    function startHeat() {
+        lastSeq = 0
+        stopping = false
+        op = 0
+        heatNow = []
+        running = true
+        status.text = qsTr("Heating the winding")
+        sendCode("(start-heat)")
+    }
+
+    // Sets the loss of the next detection so that the winding heats at heatRate with the motor current limit. The
+    // hardware can limit it to less.
+    function setupHeatDone() {
+        if (setupStep !== stepHeat) {
+            return
+        }
+        var h = heatRes
+        var full = h ? h.current * Math.sqrt(heatRate / h.rate) : 0
+        if (!h || h.code !== 0 || !(h.r > 0) || (!h.clear && full < h.most)) {
+            setStep(stepHeat, 3, !h ? status.text : h.code !== 0 ? codes[h.code] :
+                    qsTr("The resistance did not rise clearly up to %1 A").arg(h.current.toFixed(0)))
+            setupEnd(qsTr("Setup stopped at the heating test. The power loss can be set by hand."))
+            return
+        }
+        var limit = Math.min(full, h.most)
+        setupArgs.loss = 1.5 * limit * limit * h.r
+        var note = (h.clear ? qsTr("%1 K/s at %2 A") : qsTr("Less than %1 K/s at %2 A")).arg(h.rate.toFixed(3)).arg(h.current.toFixed(0)) +
+                ", " + qsTr("limit %1 A and %2 W").arg(limit.toFixed(0)).arg(setupArgs.loss.toFixed(0)) +
+                (full > h.most ? ", " + qsTr("which is that of the controller") : "") + "."
+        var estimate = tempNames().findIndex(n => n.indexOf("Estimate") >= 0)
+        var none = !isFinite(tempAt(setupArgs.temp, 1e4))
+        if (estimate >= 0 && setupArgs.temp !== estimate && (none || (h.clear && h.sensor < 0.25 * h.rate))) {
+            note += " " + (none ? qsTr("Without a temperature sensor nothing limits the heat of the winding.") :
+                                  qsTr("The temperature sensor did not follow the winding.")) +
+                    " " + qsTr("The sensor type %1 does it from the resistance.").arg(tempNames()[estimate])
+        }
+        setStep(stepHeat, 2, note)
+        setupStep++
+        setupRun()
+    }
+
+    // Last, as the cutoff would limit the current of the other steps on a bench supply with less voltage than the
+    // battery. The detection has written the currents.
+    function setupBattery() {
+        status.text = qsTr("Setting the battery")
+        mMcConf.updateParamEnum("si_battery_type", setupArgs.battery, null)
+        mMcConf.updateParamInt("si_battery_cells", setupArgs.cells, null)
+        var note = setupArgs.cells + "S " + batteryTypes[setupArgs.battery][0]
+        if (setupArgs.battery === batteryLead) {
+            // VESC Tool has no cutoff for it
+            mCommands.setMcconfAck(true)
+            setStep(stepBattery, 2, note + ", " + qsTr("cutoff not changed"))
+        } else if (Utility.setBatteryCutCanFromCurrentConfig(VescIf, [], true)) {
+            setStep(stepBattery, 2, note + ", " + qsTr("cutoff %1 to %2 V").arg(mMcConf.getParamDouble("l_battery_cut_start").toFixed(1))
+                    .arg(mMcConf.getParamDouble("l_battery_cut_end").toFixed(1)))
+        } else {
+            setStep(stepBattery, 3, qsTr("Could not write the battery cutoff"))
+        }
     }
 
     // The calibration of the step ended. A failed one is left out, as the motor runs without it, unless the next
@@ -2175,6 +2401,11 @@ Item {
                 var first = isNaN(tempRes)
                 tempRes = v[0]
                 tempNow = v[1]
+                if (isNaN(inputV) && setupDialog.visible) {
+                    inputV = v[2]
+                    inputLimits = v.slice(3, 5)
+                    cellsBox.realValue = guessCells()
+                }
                 if (first && setupDialog.visible && tempGuess >= 0) {
                     tempType = tempGuess
                 }
@@ -2183,6 +2414,14 @@ Item {
                 scaleNow = v[2] || 1
                 status.text = op === opFlux ? (fluxStages[v[0]] || "Measuring") :
                         op === opSat ? "Measuring along the " + rayNames[v[0]] : "LC-HFI sequence " + (v[0] + 1)
+            } else if (str.startsWith("hot ")) {
+                heatNow = v
+            } else if (str.startsWith("heat ")) {
+                heatRes = {code: v[0], most: v[1], clear: v[2] !== 0, rate: v[3], current: v[4], r: v[5], sensor: v[6]}
+                stopRetry.stop()
+                running = false
+                status.text = codes[heatRes.code]
+                stepTimer.start()
             } else if (str === "busy") {
                 status.text = "A calibration is already running"
                 running = false

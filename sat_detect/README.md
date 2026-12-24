@@ -28,19 +28,47 @@ The plot is on the left in landscape and on top in portrait, with a panel beside
 Runs every step that a motor needs, and writes the result of each to the motor configuration before the next, as the next one starts from it:
 
 1. **Temperature sensor:** writes the motor temperature sensor type that was picked, see below.
-2. **Motor detection:** the detection of the setup wizard of VESC Tool. It measures the resistance, the inductance and the flux linkage, spinning the motor, and sets the current limits, the current controller gains and the observer gain. It is tried up to 3 times.
-3. **Flux Observer**
-4. **Saturation Model**
-5. **LC-HFI**, when it is picked. It becomes the sensor mode.
+2. **Detection at 20 W:** the motor detection with a power loss that any motor takes, for the heating test.
+3. **Heating test:** finds the motor current limit, see below.
+4. **Motor detection:** the detection of the setup wizard of VESC Tool, with the power loss of the heating test. It measures the resistance, the inductance and the flux linkage, spinning the motor, and sets the current limits, the current controller gains and the observer gain. It is tried up to 3 times.
+5. **Flux Observer**
+6. **Saturation Model**
+7. **LC-HFI**, when it is picked. It becomes the sensor mode.
+8. **Battery:** writes the battery type, the number of cells and the voltage cutoff, see below.
 
 The sheet asks for:
 
-* **Motor:** the motor types of the setup wizard, which set the power loss.
-* **Max power loss:** the detection sets the motor current limit to the current at which the resistance of the motor loses this much, within what the controller allows. The calibrations then use up to that limit.
+* **Power loss by hand:** leaves out the heating test and the detection before it. The motor types of the setup wizard then set the power loss, which can be changed. The motor current limit is the current at which the resistance of the motor loses this much, within what the controller allows.
+* **Battery:** the type, the number of cells and the current limits, see below.
 * **Motor temperature sensor:** see below.
 * **LC-HFI:** whether to calibrate it and select it.
 
-A calibration that fails is left out, and the motor runs without it: the configuration from the steps before is complete. The setup stops when the detection fails, and when a calibration stops for a reason that the next ones would stop for as well: Stop, a motor configuration that does not allow it, no raw drive in the firmware, or a lost connection. The panel lists the steps with what each wrote, or why it failed.
+A calibration that fails is left out, and the motor runs without it: the configuration from the steps before is complete. The setup stops when a detection or the heating test fails, and when a calibration stops for a reason that the next ones would stop for as well: Stop, a motor configuration that does not allow it, no raw drive in the firmware, or a lost connection. The panel lists the steps with what each wrote, or why it failed.
+
+### Heating Test
+
+A power loss that is guessed from the size of the motor is easily wrong. The heating test measures how fast the winding heats instead. The motor should be cold and the rotor free.
+
+1. It turns a current in open loop, one electrical turn in half a second, so that all phases heat evenly.
+2. The resistance rises with the temperature of the copper, by 0.39 % per K. The test starts at a quarter of the 20 W and takes four times as much until the resistance rises clearly, for up to 20 s at each current. It stops at a rise of 4 %, which is 10 K, and at 80 % of the current limit of the hardware.
+3. The heating goes with the square of the current, so that gives the current that heats the winding by 2.7 K/s. This rate is from a large motor that takes 450 A in practice, where the test measured 0.321 K/s at 155 A.
+4. The setup waits until the winding is within about 2 K of where it started, for up to a minute, as the detection takes it as cold.
+
+The limit is at most the one of the hardware, which is known also with firmware that does not limit to it. A motor that is much too large for the controller does not heat clearly, and then it gets the limit of the controller.
+
+It is a limit for bursts: at 2.7 K/s a typical motor goes from 25 to 100 °C in about half a minute, and it takes about 40 % of that current continuously. So the motor needs a temperature limit that follows the winding. The setup says when there is no sensor, or when the sensor stayed behind the winding in the test, and suggests the sensor type Estimate of the firmware.
+
+The resistance includes the bridge, unless the phase filters are enabled, and the bridge does not heat as the winding does. In simulations the limit was 1 to 13 % high on most motors, and 30 % on one where the bridge is more than a third of the resistance.
+
+The ERPM of the open loop and of sensorless operation follow from the flux linkage, as those where the back-EMF is 0.42 and 2.4 V, within 300 to 1400 and 2000 to 4000. That is about what the motor types of the setup wizard have.
+
+### Battery
+
+The sheet starts with the configured number of cells when the input voltage fits it, and else with the guess of the setup wizard. It shows the voltage per cell and which numbers of cells fit. Several can: 48 V is 12 to 16 Li-ion cells, and a bench supply says nothing about the battery. So the setup only runs after the number is confirmed, as a wrong one overdischarges the battery.
+
+The current limits start at the configured ones, and the detection writes them. They can not be set above those of the hardware. Take what the battery and its BMS allow, divided by the number of motor controllers.
+
+The cutoff is the cautious one of the setup wizard: 3.4 to 3.0 V per cell for Li-ion and 2.9 to 2.6 V for LiFePO4. For lead acid it stays as it is. It is written last, so that a bench supply with less voltage than the battery does not limit the current of the other steps. When the setup stops before that, the cutoff has not changed. The sheet warns when the input voltage is already below the configured cutoff.
 
 ### Motor Temperature Sensor
 
