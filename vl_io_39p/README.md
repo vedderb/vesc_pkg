@@ -2,7 +2,7 @@
 
 Gives scripts on the motor controller access to the switch inputs and outputs of the 39-pin connector on VESC Maxim, Maxim+ and Pronto. Those pins belong to the Express that is built in, so this package goes on the Express. It is shown as a device of its own on the CAN-bus, with the hardware name STR365 IO.
 
-Install it and leave the Express alone. On the motor controller the library **IO 39P** does the rest:
+Install it and leave the Express alone. On the motor controller the library **IO 39P** does the rest. Press **Update Archive** on the VESC Packages page before you start to develop, as VESC Tool only updates its libraries then:
 
 ```clj
 (import "pkg@://vesc_packages/lib_io_39p/io_39p.vescpkg" 'io-39p)

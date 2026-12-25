@@ -11,8 +11,9 @@ The 39-pin connector of VESC Maxim, Maxim+ and Pronto from a script on the motor
 
 ## Setup
 
-1. Install the package **VL IO 39P** on the Express. It is shown as a device of its own on the CAN-bus, with the hardware name STR365 IO. Nothing else has to be done there.
-2. Load this library in the script on the motor controller, with the CAN ID of that Express:
+1. Press **Update Archive** on the VESC Packages page. VESC Tool only updates its packages and libraries then, so do this each time you start to develop something.
+2. Install the package **VL IO 39P** on the Express. It is shown as a device of its own on the CAN-bus, with the hardware name STR365 IO. Nothing else has to be done there.
+3. Load this library in the script on the motor controller, with the CAN ID of that Express:
 
 ```clj
 (import "pkg@://vesc_packages/lib_io_39p/io_39p.vescpkg" 'io-39p)
