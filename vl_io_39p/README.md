@@ -25,7 +25,7 @@ Both devices need firmware 7.00 or later.
 - It sends the state of the inputs at the rate that the motor controller sets, directly after a sample. That is off until then.
 - The outputs are off when it starts, and stay as they were last set when no more commands come.
 
-It uses the I2C and all four PWM channels of the Express. A package that is already installed there, such as VL Bike 39P ESP, is replaced when this one is installed.
+It uses the I2C and all four PWM channels of the Express. A package that is already installed there, such as the former VL Bike 39P ESP, is replaced when this one is installed.
 
 ## Your own code on the Express
 

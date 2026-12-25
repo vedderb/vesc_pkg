@@ -1,0 +1,927 @@
+; VL Bike 39P: motorcycles with a VESC Maxim, Maxim+ or Pronto and a VESC Labs
+; display. This runs on the motor controller. The switches and the lights are on
+; the Express that is built in, which has to run the package VL IO 39P.
+
+; Relative, as the build must not depend on the package archive of this computer
+(import "pkg@../lib_io_39p/io_39p.vescpkg" 'io-39p)
+(read-eval-program io-39p)
+(import "pkg@../lib_code_server/code_server.vescpkg" 'code-server)
+(read-eval-program code-server)
+
+(def adc-thr 0.0)
+(def adc-brake 0.0)
+
+(def val-thr 0.0)
+(def val-brake 0.0)
+(def out-mapped 0.0)
+
+; Lever of the display, -1 when it has not sent it
+(def dash-volts -1.0)
+(def dash-volts-ts 0)
+
+(def light-on 0)
+(def drive-mode 1)
+(def drive-mode-ts 0) ; When it was changed
+(def display-ts 0)    ; When a display sent it last
+
+; Limits of the drive modes, see set-profile
+(def profile-last nil)       ; What was set last
+(def limits-stored nil)      ; The limits of the motor configuration: scales and ERPM
+(def profile-suspend false)  ; Use the limits of the motor configuration. Not stored.
+(def suspend-auto false)     ; True when that was not asked for
+(def suspend-mode 1)         ; Drive mode when that happened
+(def motor-config-bad false) ; The motor cannot run with its configuration
+
+; Switches, see read-inputs
+(def ind-l false)
+(def ind-r false)
+(def highbeam false)
+(def hazard-on false)
+(def hazard-last false)
+(def brake-on false)
+(def kickstand-down true) ; No throttle until the Express has said that it is up
+
+; Indicators while they blink
+(def ind-l-on false)
+(def ind-r-on false)
+(def ind-ms 430)
+
+(def battery-a-charging false)
+(def battery-a-chg-time 0.0)
+(def stats-battery-ah 0.0)
+
+(def cruise-on 0)
+(def cruise-ts 0)
+
+(def t-ambient 0.0)
+
+(def cmd-thd -1) ; See cmd-thread
+
+(def log-running false)
+(def last-can-id -1)
+
+(def whl-active 0)
+(def whl-start 20.0)
+(def whl-end 43.0)
+(def whl-kd 0.005)
+
+@const-start
+
+; Pins of the 39-pin connector
+(def pin-light 18)       ; Output 1
+(def pin-ind-l 19)       ; Output 2
+(def pin-ind-r 31)       ; Output 3
+(def pin-brake-light 32) ; Output 4
+(def pin-sw-ind-r 11)
+(def pin-sw-ind-l 12)
+(def pin-sw-hazard 13)
+(def pin-sw-brake 25)    ; The datasheet calls it the cruise button
+(def pin-sw-kickstand 26)
+(def pin-sw-highbeam 39)
+
+; Provides ext-cmd-proc, from dash_esc/c_lib
+(def lib-cmd-proc [
+    0x00 0x00 0x00 0x00 0x08 0xb5 0x07 0x4b 0x07 0x49 0x08 0x48 0x7b 0x44 0x79 0x44 0x1b 0x68 0x03 0x4b
+    0x78 0x44 0x1b 0x68 0x98 0x47 0x01 0x20 0x08 0xbd 0x00 0xbf 0x00 0xf8 0x00 0x10 0xf0 0xff 0xff 0xff
+    0x2f 0x00 0x00 0x00 0x18 0x00 0x00 0x00 0x65 0x78 0x74 0x2d 0x63 0x6d 0x64 0x2d 0x70 0x72 0x6f 0x63
+    0x00 0x00 0x00 0x00 0x01 0x29 0x38 0xb5 0x05 0x46 0x0b 0x4c 0x02 0xd0 0xd4 0xf8 0x90 0x00 0x38 0xbd
+    0x63 0x6f 0x00 0x68 0x98 0x47 0x00 0x28 0xf7 0xd0 0xa3 0x6a 0x28 0x68 0x98 0x47 0xd4 0xf8 0x4c 0x32
+    0xd0 0xe9 0x00 0x10 0x00 0x22 0x98 0x47 0xd4 0xf8 0x8c 0x00 0xed 0xe7 0x00 0xbf 0x00 0xf8 0x00 0x10
+])
+
+; Clamp value to range 0-1
+(defun clamp01 (v)
+    (cond
+        ((< v 0.0) 0.0)
+        ((> v 1.0) 1.0)
+        (t v)
+))
+
+(defun clamp (v min max)
+    (cond
+        ((< v min) min)
+        ((> v max) max)
+        (t v)
+))
+
+; Map and clamp the range min-max to 0-1
+(defun map-range-01 (v min max)
+    (clamp01 (/ (- (to-float v) min) (- max min)))
+)
+
+(defun lpf (val sample fconst)
+    (- val (* fconst (- val sample)))
+)
+
+; Duty cycle of outputs 1 to 4 on the Express, -1 when it is not set yet
+(defun reset-outputs ()
+    (def outputs (map (fn (pin) (cons pin -1.0)) (list pin-light pin-ind-l pin-ind-r pin-brake-light)))
+)
+
+; Only sends when the duty cycle changes, as the library repeats all outputs
+(defun set-output (pin duty)
+    (if (!= duty (assoc outputs pin)) {
+            (setassoc outputs pin duty)
+            (io-pwm pin ind-freq duty)
+}))
+
+(defun set-indicators (l r) {
+        (setq ind-l-on l)
+        (setq ind-r-on r)
+        (set-output pin-ind-l (if l 1.0 0.0))
+        (set-output pin-ind-r (if r 1.0 0.0))
+})
+
+; Called each time the Express has sent its pins. If it stops while driving
+; everything stays as it was.
+(defun read-inputs ()
+    (if (!= (io-read pin-sw-kickstand) -1) { ; -1 when it cannot read them
+            ; These connect to 12 V when they are closed. Other things on the
+            ; same wire, such as the lamp of the high beam, do not matter then.
+            (setq ind-l (= (io-read pin-sw-ind-l 'high) 1))
+            (setq ind-r (= (io-read pin-sw-ind-r 'high) 1))
+            (setq highbeam (= (io-read pin-sw-highbeam 'high) 1))
+            (setq kickstand-down (= (io-read pin-sw-kickstand 'high) 1))
+
+            ; These connect to GND
+            (var hazard (= (io-read pin-sw-hazard 'low) 1))
+            (var brake-switch (= (io-read pin-sw-brake 'low) 1))
+
+            ; Hazard has a momentary button, so every press toggles it
+            (if (and hazard (not hazard-last)) (setq hazard-on (not hazard-on)))
+            (setq hazard-last hazard)
+
+            (set-output pin-brake-light (if (or brake-switch (> val-brake 0.2)) 1.0 0.0))
+
+            ; Also when something else puts 12 V on the brake light
+            (setq brake-on (or brake-switch (= (io-read pin-brake-light) 1)))
+
+            (if kickstand-down (setq cruise-on 0))
+}))
+
+; Limits of a drive mode: scale of the brake current and of the motor current, and
+; the speed in m/s. This is called for every frame from the display, so it only
+; writes when something has changed. Other motor controllers on the CAN-bus get the
+; same limits. From Dash ESC, as all about the profile and the limits here.
+(defun set-profile (i-min i-max s-min s-max) {
+        (var profile (list i-min i-max s-min s-max))
+
+        (if (and
+                (not profile-suspend)
+                (or
+                    (not (eq profile profile-last))
+                    (!= (conf-get 'l-current-min-scale) i-min)
+                    (!= (conf-get 'l-current-max-scale) i-max)
+                )
+            ) {
+                (setq profile-last profile)
+
+                (var txb (bufcreate 37))
+                (bufset-u8 txb 0 49) ; COMM_SET_MCCONF_TEMP_SETUP
+                (bufset-u8 txb 1 0) ; Store
+                (bufset-u8 txb 2 1) ; FWD CAN
+                (bufset-u8 txb 3 0) ; ack
+                (bufset-u8 txb 4 0) ; Divide by controllers
+                (bufset-f32 txb 5 i-min)
+                (bufset-f32 txb 9 i-max)
+                (bufset-f32 txb 13 s-min)
+                (bufset-f32 txb 17 s-max)
+                (bufset-f32 txb 21 (conf-get 'l-min-duty))
+                (bufset-f32 txb 25 (conf-get 'l-max-duty))
+                (bufset-f32 txb 29 (conf-get 'l-watt-min))
+                (bufset-f32 txb 33 (conf-get 'l-watt-max))
+                (ext-cmd-proc txb)
+        })
+})
+
+(defun set-drive-mode-limits ()
+    (match drive-mode
+        (0 (set-profile mode-r-brake mode-r-current (/ mode-r-speed -3.6) (/ mode-1-speed 3.6)))
+        ; Neutral. The worker keeps the throttle closed, so the current does not
+        ; have to be limited and the motor can be detected.
+        (1 (set-profile mode-n-brake 1.0 (/ mode-3-speed -3.6) (/ mode-3-speed 3.6)))
+        (2 (set-profile mode-1-brake mode-1-current (/ mode-1-speed -3.6) (/ mode-1-speed 3.6)))
+        (3 (set-profile mode-2-brake mode-2-current (/ mode-2-speed -3.6) (/ mode-2-speed 3.6)))
+        (4 (set-profile mode-3-brake mode-3-current (/ mode-3-speed -3.6) (/ mode-3-speed 3.6)))
+        (_ nil)
+))
+
+(defun get-limits () (list
+        (conf-get 'l-current-min-scale)
+        (conf-get 'l-current-max-scale)
+        (conf-get 'l-min-erpm)
+        (conf-get 'l-max-erpm)
+))
+
+(defun restore-limits () {
+        (conf-set 'l-current-min-scale (ix limits-stored 0))
+        (conf-set 'l-current-max-scale (ix limits-stored 1))
+        (conf-set 'l-min-erpm (ix limits-stored 2))
+        (conf-set 'l-max-erpm (ix limits-stored 3))
+        (setq profile-last nil)
+})
+
+; Use the limits of the motor configuration instead of those of the drive mode.
+; When they are not known, which is so when the script was started again after the
+; power came on, at least the current is not limited.
+(defun profile-suspend-set (on) {
+        (setq profile-suspend (!= on 0))
+        (setq suspend-auto false)
+
+        (if profile-suspend
+            (if limits-stored
+                (restore-limits)
+                {
+                    (conf-set 'l-current-min-scale 1.0)
+                    (conf-set 'l-current-max-scale 1.0)
+                }
+        ))
+
+        (setq profile-last nil)
+})
+
+; Take the limits that are used now as those of the motor configuration. That is
+; only right while the drive modes are suspended.
+(defun limits-capture ()
+    (if profile-suspend {
+            (setq limits-stored (get-limits))
+            (send-data "Limits Saved!")
+}))
+
+(defun limits-thread ()
+    (loopwhile t {
+            ; Values that no motor has. A detection with a limited current can give them.
+            (setq motor-config-bad (or
+                    (<= (conf-get 'foc-motor-flux-linkage) 0.0)
+                    (<= (conf-get 'foc-motor-r) 0.0)
+                    (<= (conf-get 'foc-motor-l) 0.0)
+            ))
+
+            ; The motor does not run then, so the limits of the drive modes can be
+            ; removed for a new detection. They are back when another drive mode is
+            ; selected, as the configuration can look good before the detection is done.
+            (cond
+                ((and motor-config-bad (not profile-suspend)) {
+                        (profile-suspend-set 1)
+                        (setq suspend-auto true)
+                        (setq suspend-mode drive-mode)
+                })
+                ((and (not motor-config-bad) profile-suspend suspend-auto (!= drive-mode suspend-mode))
+                    (profile-suspend-set 0)
+                )
+            )
+
+            ; Without a display the limits of the motor configuration are used, but
+            ; only from standstill, so that there is not more power while riding.
+            (if (and limits-stored (> (secs-since display-ts) 5.0) (< (abs (get-speed)) 0.5))
+                (if profile-last
+                    (restore-limits)
+                    (setq limits-stored (get-limits)) ; They can be changed meanwhile
+            ))
+
+            (sleep 0.5)
+}))
+
+(defun proc-sid (id data) {
+        (cond
+            ((= id 35) {
+                    (setq battery-a-charging (= (bufget-u8 data 2) 1))
+                    (setq battery-a-chg-time (bufget-u16 data 3))
+                    (setq stats-battery-ah (/ (bufget-u16 data 5) 10.0))
+            })
+
+            ((= id 201) {
+                    (var drive-mode-new (bufget-u8 data 0))
+                    (setq light-on (bufget-u8 data 1))
+                    (set-output pin-light (if (= light-on 1) 1.0 0.0))
+
+                    (setq display-ts (systime))
+
+                    ; Another display can still send the old mode for a while
+                    (if (and (!= drive-mode drive-mode-new) (> (secs-since drive-mode-ts) 0.3)) {
+                            (setq cruise-on 0)
+                            (setq drive-mode drive-mode-new)
+                            (setq drive-mode-ts (systime))
+                    })
+
+                    (set-drive-mode-limits)
+            })
+
+            ((= id 202) {
+                    (setq whl-active (bufget-i8 data 0))
+                    (setq whl-start (/ (bufget-i16 data 2) 10.0))
+                    (setq whl-end (/ (bufget-i16 data 4) 10.0))
+                    (setq whl-kd (/ (bufget-i16 data 6) 10000.0))
+            })
+
+            ((= id 203) {
+                    (setq dash-volts (/ (bufget-i16 data 2) 1000.0))
+                    (setq dash-volts-ts (systime))
+            })
+
+            ; Event
+            ((= id 250) {
+                    (match (bufget-u8 data 0)
+                        (0 { ; Toggle cruise control
+                                (setq cruise-on (if (= cruise-on 0) 1 0))
+                                (if (= cruise-on 1) (setq cruise-ts (systime)))
+                        })
+                        (1 (send cmd-thd '(power-off))) ; The display is about to turn off the power
+                        (2 (send cmd-thd '(toggle-log)))
+                        (_ nil)
+                    )
+            })
+        )
+})
+
+; Gets the events that the library does not use
+(defun proc-event (event)
+    (match event
+        ((event-can-sid . ((? id) . (? data))) (proc-sid id data))
+        ((event-data-rx . (? data)) (send cmd-thd data))
+        (event-shutdown (send cmd-thd '(close-log)))
+        (_ nil)
+))
+
+; Commands from the UI, as text, and those that take long from proc-event. In a
+; thread of its own, as the events have to go on meanwhile.
+(defun cmd-thread ()
+    (loopwhile t
+        (recv ((? cmd) (trap (eval (if (eq (type-of cmd) type-array) (read cmd) cmd)))))
+))
+
+(defun get-temp-ambient () {
+        (var va (io-read 2))
+        (var res-ntc (/ (* va 33000.0) (- 5.0 va)))
+        (- (/ 1.0 (+ (/ (log (/ res-ntc 10000.0)) 3380.0) (/ 1.0 298.15))) 273.15)
+})
+
+; Settings as (name type default), with i for integer, f for float and b for boolean.
+; Each one is a variable with that name. They have their place in the eeprom and in
+; the messages to and from the UI in this order, after settings-version in the eeprom.
+(def settings '(
+        (thr-min    f 0.58)
+        (thr-max    f 2.9)
+        (brk-min    f 0.58)
+        (brk-max    f 2.9)
+        (use-brake  b 1)
+        (ind-duty   f 0.08)
+        (ind-freq   i 500)
+        (express-id i 2)
+        (lever-thr  b 0) ; The lever of the display is the throttle and not the brake
+
+        ; Speed in km/h, and motor current and brake current from 0 to 1
+        (mode-r-speed   f 10.0)
+        (mode-r-current f 0.4)
+        (mode-r-brake   f 1.0)
+        (mode-n-brake   f 1.0)
+        (mode-1-speed   f 26.0)
+        (mode-1-current f 0.5)
+        (mode-1-brake   f 1.0)
+        (mode-2-speed   f 46.0)
+        (mode-2-current f 0.6)
+        (mode-2-brake   f 1.0)
+        (mode-3-speed   f 200.0)
+        (mode-3-current f 1.0)
+        (mode-3-brake   f 1.0)
+
+        (log-id      i 2)
+        (log-rate    f 10.0)
+        (log-at-boot b 0)
+        (log-gnss    b 0)
+        (log-local   b 1)
+        (log-can     b 0)
+        (log-bms     b 1)
+))
+
+(def settings-version 282i32)
+
+(defun write-setting (ind val)
+    (if (eq (ix (ix settings ind) 1) 'f)
+        (eeprom-store-f (+ ind 1) val)
+        (eeprom-store-i (+ ind 1) val)
+))
+
+; With another version something else is in the eeprom. Version 281 only had the
+; first five settings, which are kept.
+(defun restore-settings () {
+        (looprange i (if (eq (eeprom-read-i 0) 281i32) 5 0) (length settings)
+            (write-setting i (ix (ix settings i) 2))
+        )
+        (eeprom-store-i 0 settings-version)
+})
+
+(defun load-settings ()
+    (looprange i 0 (length settings) {
+            (var type (ix (ix settings i) 1))
+            (var val (if (eq type 'f) (eeprom-read-f (+ i 1)) (eeprom-read-i (+ i 1))))
+            (eval (list 'def (ix (ix settings i) 0) (if (eq type 'b) (!= val 0) val)))
+}))
+
+(defun send-settings ()
+    (send-data (str-join
+            (cons "settings" (map
+                    (fn (s) {
+                            (var val (eval (ix s 0)))
+                            (match (ix s 1)
+                                (f (str-from-n val "%.3f"))
+                                (i (str-from-n val "%d"))
+                                (_ (if val "1" "0"))
+                            )
+                    })
+                    settings
+            ))
+            " "
+)))
+
+; Takes all settings as numbers. The CAN ID of the Express is used from the next
+; start of the script.
+(defun save-config () {
+        (var vals (rest-args))
+        (looprange i 0 (length settings) (write-setting i (ix vals i)))
+        (load-settings)
+        (reset-outputs) ; Sends them again with the new frequency
+        (send-settings)
+        (send-data "Settings Saved!")
+})
+
+(defun send-msg (text)
+    (send-data (str-merge "msg " text))
+)
+
+; Live values for the UI. The states are the bits of one number, with the first
+; one as the lowest bit.
+(defun send-status () {
+        (var bits (foldl (fn (res on) (+ (* res 2) (if on 1 0))) 0 (reverse (list
+                    ind-l
+                    ind-r
+                    hazard-on
+                    highbeam
+                    brake-on
+                    kickstand-down
+                    (= light-on 1)
+                    (= cruise-on 1)
+                    (and (not lever-thr) (>= dash-volts 0.0)) ; The brake is the lever of the display
+                    (!= (io-read pin-sw-kickstand) -1) ; The Express can read its inputs
+                    log-running
+                    lever-thr
+                    profile-suspend
+                    motor-config-bad
+                    limits-stored
+        ))))
+        (send-data (str-merge
+                "status "
+                (str-from-n adc-thr "%.3f ")
+                (str-from-n adc-brake "%.3f ")
+                (str-from-n out-mapped "%.3f ")
+                (str-from-n drive-mode "%d ")
+                (str-from-n (io-age) "%.1f ")
+                (str-from-n bits "%d")
+        ))
+})
+
+; Local data to log
+;
+; Format
+; (optKey optName optUnit optPrecision optIsRel optIsTime value-function)
+;
+; All entries except value-function are optional and
+; default values will be used if they are left out.
+(def loglist-local '(
+        ("Input Voltage" "V"            (get-vin))
+        ("Current" "A"                  (get-current 1))
+        ("Current In" "A"               (get-current-in 1))
+        ("Duty"                         (get-duty))
+        ("RPM"                          (get-rpm))
+        ("Temp Fet" "degC" 1            (get-temp-fet))
+        ("Temp Motor" "degC" 1          (get-temp-mot))
+        ("Batt" "%"                     (* (get-batt) 100))
+        ("kmh_vesc" "km/h" "Speed VESC" (* (get-speed) 3.6))
+        ("roll"                         (ix (get-imu-rpy) 0))
+        ("pitch"                        (ix (get-imu-rpy) 1))
+        ("yaw"                          (ix (get-imu-rpy) 2))
+        ("fault"                        (get-fault))
+        ("trip_vesc" "m"                (get-dist))
+        ("trip_vesc_abs" "m"            (get-dist-abs))
+        ("cnt_ah" "Ah" "Amp Hours"      (get-ah))
+        ("cnt_wh" "Wh" "Watt Hours"     (get-wh))
+        ("cnt_ah_chg" "Ah" "Ah Chg"     (get-ah-chg))
+        ("cnt_wh_chg" "Wh" "Wh Chg"     (get-wh-chg))
+        ("ADC1" "V"                     (get-adc 0))
+        ("ADC2" "V"                     (get-adc 1))
+        ("Dash Lever" "V"               (* dash-volts 1.0))
+        ("iq" "A"                       (get-iq 1))
+        ("id" "A"                       (get-id 1))
+        ("iq-target" "A"                (get-iq-target))
+        ("id-target" "A"                (get-id-target))
+        ("vq" "V"                       (get-vq 1))
+        ("vd" "V"                       (get-vd 1))
+        ("Fault"                        (get-fault))
+        ("Drive Mode"                   (+ drive-mode 0))
+))
+
+(defun merge-lists (list-with-lists) (foldl append () list-with-lists))
+
+; CAN-data template. Same format as above, but all %d in strings will
+; be replaced with can-id. Id in the last field will also be replaced
+; with can id.
+(def loglist-can-template '(
+        ("V%d Current" "A"              (canget-current id))
+        ("V%d Current In" "A"           (canget-current-in id))
+        ("V%d Duty"                     (canget-duty id))
+        ("V%d RPM"                      (canget-rpm id))
+        ("V%d Temp Fet" "degC" 1        (canget-temp-fet id))
+        ("V%d Temp Motor" "degC" 1      (canget-temp-motor id))
+        ("V%d ADC1" "V"                 (canget-adc id 0))
+        ("V%d ADC2" "V"                 (canget-adc id 1))
+        ("V%d Input Voltage" "V"        (canget-vin id))
+))
+
+; Scan CAN-bus and make loglists for all devices
+(defun canlist-create ()
+    (merge-lists
+        (map
+            (fn (id) ; For every CAN ID
+                (map
+                    (fn (row) ; For every row in template
+                        (map
+                            (fn (e) ; For every element in that row
+                                (cond
+                                    ((eq (type-of e) type-array) (str-replace e "%d" (str-from-n id)))
+                                    ((eq (type-of e) type-list) (map (fn (x) (if (eq x 'id) id x)) e))
+                                    (true e)
+                                )
+                            )
+                            row
+                        )
+                    )
+                    loglist-can-template
+                )
+            )
+            (can-list-devs)
+        )
+    )
+)
+
+(defun bmslist-create()
+    (let (
+            (res ())
+            (add (fn (x) (setvar 'res (append res (list x)))))
+        )
+        (if (< (get-bms-val 'bms-msg-age) 2)
+            (progn
+                (add '("bms_v_tot" "V" "BMS Voltage" (get-bms-val 'bms-v-tot)))
+                (looprange i 0 (get-bms-val 'bms-cell-num)
+                    (add (list (str-from-n (+ i 1) "BMS_C%d") "V" 3 (list 'get-bms-val ''bms-v-cell i)))
+                )
+                (add '("bms_i_in_ic" "A" "BMS Current" (get-bms-val 'bms-i-in-ic)))
+                (add '("bms_soc" "%" "BMS SOC" (* (get-bms-val 'bms-soc) 100.0)))
+                (add '("bms_hum" "%" "BMS Hum" (get-bms-val 'bms-hum)))
+                (add '("bms_temp_hum" "degC" "BMS Temp Hum" (get-bms-val 'bms-temp-hum)))
+                (looprange i 0 (get-bms-val 'bms-temp-adc-num)
+                    (add (list (str-from-n (+ i 1) "BMS_T%d") "degC" 3 (list 'get-bms-val ''bms-temps-adc i)))
+                )
+                res
+            )
+            res
+
+)))
+
+(defun loglist-parse (id lst res-fun)
+    (looprange row 0 (length lst)
+        (let (
+                (field (ix lst row))
+                (get-field
+                    (fn (type default)
+                        (let ((f (first field)))
+                            (if (eq (type-of f) type)
+                                (progn
+                                    (setvar 'field (rest field))
+                                    f
+                                )
+                                default
+                ))))
+                (key       (get-field type-array (str-from-n row "Field %d")))
+                (unit      (get-field type-array ""))
+                (name      (get-field type-array key))
+                (precision (get-field type-i 2))
+                (is-rel    (get-field type-symbol false))
+                (is-time   (get-field type-symbol false))
+            )
+            (res-fun
+                id ; CAN id
+                row ; Field
+                key ; Key
+                name ; Name
+                unit ; Unit
+                precision ; Precision
+                is-rel ; Is relative
+                is-time ; Is timestamp
+            )
+)))
+
+; Confiure all log fields based on loglist lst
+(defun log-configure (id lst) (loglist-parse id lst 'log-config-field))
+
+; Print all parsed fields of loglist lst
+(defun print-loglist (lst) (loglist-parse 0 lst
+        (fn (id row key name unit precision is-rel is-time)
+            (print (list key name unit precision is-rel is-time (ix (ix lst row) -1)))
+)))
+
+(defun log-thd (id rate lst)
+    (loopwhile log-running
+        (progn
+            (log-send-f32 id 0
+                (map
+                    (fn (x) (eval (ix x -1)))
+                    lst
+                )
+            )
+            (sleep (/ 1.0 rate))
+)))
+
+(defun start-log (id append-gnss log-local log-can log-bms rate)
+    (progn
+        (close-log) ; The logger can be another one now
+        (def last-can-id id)
+        (stop-log id)
+
+        (def loglist (merge-lists
+                (list
+                    (if log-local loglist-local ())
+                    (if log-can (canlist-create) ())
+                    (if log-bms (bmslist-create) ())
+        )))
+
+        (if (eq loglist nil)
+            (send-msg "Nothing to log. Make sure that everything on the CAN-bus has status messages enabled.")
+
+            (progn
+                (log-configure id loglist)
+
+                (log-start
+                    id ; CAN id
+                    (length loglist) ; Field num
+                    rate ; Rate Hz
+                    true ; Append time
+                    append-gnss ; Append gnss
+                )
+
+                (def log-running true)
+                (def log-thd-id (spawn log-thd id rate loglist))
+                (send-data "Log Started")
+        ))
+))
+
+(defun stop-log (id) {
+        (log-stop id)
+        (if log-running {
+                (def log-running false)
+                (wait log-thd-id)
+                (send-data "Log stopped")
+        })
+})
+
+(defun start-log-settings ()
+    (start-log log-id log-gnss log-local log-can log-bms log-rate)
+)
+
+(defun close-log ()
+    (if log-running (stop-log last-can-id))
+)
+
+(defun toggle-log ()
+    (if log-running (close-log) (start-log-settings))
+)
+
+; The odometer and the other counters would be lost, as the firmware does not know
+; when the display turns off the power
+(defun power-off () {
+        (close-log)
+        (store-backup)
+})
+
+(defun main () {
+        (set-print-prefix "STM-")
+
+        (if (not-eq (eeprom-read-i 0) settings-version) (restore-settings))
+        (load-settings)
+
+        ; The limits of the motor configuration can only be read before a drive mode
+        ; has changed them, which can be so when the script is started again later
+        (if (< (secs-since 0) 30.0) (setq limits-stored (get-limits)))
+        (load-native-lib lib-cmd-proc)
+
+        (setq cmd-thd (spawn "Commands" 256 cmd-thread))
+        (reset-outputs)
+
+        (io-set-handler proc-event)
+        (io-set-state-handler read-inputs)
+        (io-init express-id) ; Also turns on 12V
+        (event-enable 'event-data-rx)
+        (event-enable 'event-shutdown)
+        (io-stream 50)
+
+        (setq t-ambient (get-temp-ambient))
+
+        (spawn "Limits" 150 limits-thread)
+        (start-code-server)
+
+        (loopwhile-thd ("Indicators" 150) t {
+                (if (or ind-l ind-r hazard-on)
+                    {
+                        (set-indicators (or ind-l hazard-on) (or ind-r hazard-on))
+                        (sleep 0.42)
+                        (set-indicators false false)
+                        (sleep 0.36)
+                    }
+                    {
+                        ; They glow while the light is on
+                        (var glow (if (= light-on 1) ind-duty 0.0))
+                        (set-output pin-ind-l glow)
+                        (set-output pin-ind-r glow)
+                        (sleep 0.05)
+                    }
+                )
+        })
+
+        (var wrk-t-last (systime))
+        (var pitch-deg-last (rad2deg (ix (get-imu-rpy) 1)))
+        (sleep 0.01)
+
+        (loopwhile-thd ("Worker" 150) t {
+                ; The lever of the display is the throttle or the brake. There is no
+                ; throttle when the display stops sending it.
+                (setq adc-thr (cond
+                        ((not lever-thr) (io-read 9))
+                        ((< (secs-since dash-volts-ts) 0.5) dash-volts)
+                        (t 0.0)
+                ))
+
+                (setq adc-brake (if (or lever-thr (< dash-volts 0.0)) (io-read 22) dash-volts))
+
+                (setq val-thr (map-range-01 adc-thr thr-min thr-max))
+
+                (if use-brake
+                    (setq val-brake (map-range-01 adc-brake brk-min brk-max))
+                    (setq val-brake 0.0)
+                )
+
+                (setq out-mapped (- val-thr val-brake))
+
+                (if (or
+                        (= drive-mode 1)
+                        (and (= cruise-on 1) (< (secs-since cruise-ts) 2))
+                        kickstand-down
+                        ) {
+                        (setq val-thr 0.0)
+                })
+
+                (if battery-a-charging {
+                        (setq val-thr 0.0)
+                        (setq val-brake 0.0)
+                })
+
+                (if (or
+                        (< drive-mode 2)
+                        (> (abs val-thr) 0.05)
+                        (> (abs val-brake) 0.05)
+                        brake-on
+                    )
+                    (setq cruise-on 0)
+                )
+
+                (if (and (> (secs-since cruise-ts) 1) (< (* (abs (get-speed-set)) 3.6) 5.0)) {
+                        (setq cruise-on 0)
+                })
+
+                (var dt (secs-since wrk-t-last))
+                (var pitch-deg (rad2deg (ix (get-imu-rpy) 1)))
+                ;(def pitch-rate (/ (- pitch-deg-last pitch-deg) dt))
+                (def pitch-rate (* -1.0 (ix (get-imu-gyro) 1)))
+
+                (setq pitch-deg-last pitch-deg)
+                (setq wrk-t-last (systime))
+
+                (var whl-gain (clamp (- 1.0 (/ (- pitch-deg whl-start) (- whl-end whl-start))) -1.0 1.0))
+                (def pitch-damper (clamp (* pitch-rate whl-kd) -1.0 1.0))
+
+                (if (or (< pitch-deg whl-start) (= whl-active 0) (<= drive-mode 1))
+                    {
+                        (if (and (= whl-active 1) (!= (conf-get 'vr-ctrl-type) 1)) {
+                                (conf-set 'vr-ctrl-type 1)
+                        })
+
+                        (setq pitch-damper 0.0)
+                        (setq whl-gain 1.0)
+                    }
+                    {
+                        (if (!= (conf-get 'vr-ctrl-type) 3)
+                            (conf-set 'vr-ctrl-type 3)
+                        )
+
+                        (if (> (conf-get 'vr-ramp-time-pos) 0.01)
+                            (conf-set 'vr-ramp-time-pos 0.0)
+                        )
+
+                        (if (> (conf-get 'vr-ramp-time-neg) 0.01)
+                            (conf-set 'vr-ramp-time-neg 0.0)
+                        )
+                    }
+                )
+
+                (var whl-thr (+ (* val-thr whl-gain) pitch-damper))
+
+                (set-remote-state (- whl-thr val-brake) 0 cruise-on 0 (if (= drive-mode 0) 1 0))
+
+                (setq t-ambient (lpf t-ambient (get-temp-ambient) 0.002))
+
+                (sleep 0.01)
+        })
+
+        (def soc 0.0)
+
+        (var canbuf (bufcreate 8))
+        (loopwhile-thd ("Send CAN" 150) t {
+                (setq soc (get-batt))
+
+                (bufclear canbuf)
+                (bufset-i16 canbuf 0 (* soc 1000))
+                (bufset-i16 canbuf 2 (* (abs (get-duty)) 1000))
+                (bufset-i16 canbuf 4 (* (abs (get-speed)) 3.6 10))
+                (bufset-i16 canbuf 6 (* (setup-current-in) (get-vin) 0.1))
+                (can-send-sid 20 canbuf)
+
+                (bufclear canbuf)
+                (if (> (get-bms-val 'bms-temp-adc-num) 2)
+                    (bufset-i16 canbuf 0 (* (get-bms-val 'bms-temps-adc 2) 10))
+                    (bufset-i16 canbuf 0 0)
+                )
+                (bufset-i16 canbuf 2 (* (get-temp-fet) 10))
+                (bufset-i16 canbuf 4 (* (get-temp-mot) 10))
+                (bufset-i16 canbuf 6 (* (ix (get-imu-rpy) 1) 100))
+                (can-send-sid 21 canbuf)
+
+                (bufclear canbuf)
+                (bufset-u16 canbuf 0 (* (setup-wh) 10.0))
+                (bufset-u16 canbuf 2 (* (setup-wh-chg) 10.0))
+                (bufset-u16 canbuf 4 (* (/ (get-dist-abs) 1000.0) 10))
+                (bufset-u16 canbuf 6 (get-fault))
+                (can-send-sid 22 canbuf)
+
+                (bufclear canbuf)
+                (bufset-u16 canbuf 0 (to-i (stats 'stat-current-avg)))
+                (bufset-u16 canbuf 2 (to-i (stats 'stat-current-max)))
+                (bufset-i16 canbuf 4 (to-i (get-current)))
+                (bufset-u16 canbuf 6 (to-i (conf-get 'si-battery-ah)))
+                (can-send-sid 23 canbuf)
+
+                (bufclear canbuf)
+                (bufset-u16 canbuf 0 (* (get-vin) 10))
+                (bufset-u32 canbuf 2 (* (/ (sysinfo 'odometer) 1000.0) 10))
+                (bufset-u16 canbuf 6 (* (abs (get-speed-set)) 3.6 10)) ; Cruise control speed
+                ; Reserved space
+                (can-send-sid 24 canbuf)
+
+                ; State for the displays, which show the drive mode that is used here
+                (bufclear canbuf)
+                (bufset-u8 canbuf 0 (if log-running 1 0))
+                (bufset-u8 canbuf 1 drive-mode)
+                (bufset-u8 canbuf 2 (if profile-suspend 1 0))
+                (bufset-u8 canbuf 3 (if motor-config-bad 1 0))
+                (can-send-sid 25 canbuf)
+
+                (bufclear canbuf)
+                (if (or ind-l ind-r hazard-on) {
+                        (bufset-u8 canbuf 0 (if ind-l-on 1 0))
+                        (bufset-u8 canbuf 1 (if ind-r-on 1 0))
+                })
+                (bufset-u16 canbuf 2 ind-ms)
+                (bufset-u8 canbuf 4 (if highbeam 1 0))
+                (can-send-sid 30 canbuf)
+
+                (bufclear canbuf)
+                (bufset-u8 canbuf 0 (if kickstand-down 0 1)) ; NOTE: Inverted
+                (can-send-sid 31 canbuf)
+
+                (bufclear canbuf)
+                (bufset-u8 canbuf 0 cruise-on)
+                (can-send-sid 202 canbuf)
+
+                ;(bufclear canbuf)
+                ;(bufset-i16 canbuf 0 (* t-ambient 10))
+                ;(can-send-sid 203 canbuf)
+
+                (sleep 0.1) ; 10 Hz
+        })
+
+        ; Wait for things to start up
+        (sleep 10)
+        (if log-at-boot (send cmd-thd '(start-log-settings)))
+})
+
+@const-end
+
+(image-save)
+(main)

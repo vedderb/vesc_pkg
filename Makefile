@@ -23,4 +23,7 @@ clean: $(PKGS)
 $(PKGS):
 	$(MAKE) -C $@ $(MAKECMDGOALS)
 
+# It imports the libraries
+vl_bike_39p: lib_io_39p lib_code_server
+
 .PHONY: all clean test $(PKGS)

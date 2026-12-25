@@ -23,8 +23,7 @@
         <file>blacktip_dpv/blacktip_dpv.vescpkg</file>
         <file>vbms_harmony16/vbms_harmony16.vescpkg</file>
         <file>dash35b/dash35b.vescpkg</file>
-        <file>vl_bike_39p/vl_bike_39p_stm.vescpkg</file>
-        <file>vl_bike_39p/vl_bike_39p_esp.vescpkg</file>
+        <file>vl_bike_39p/vl_bike_39p.vescpkg</file>
         <file>lib_bq27441/bq27441.vescpkg</file>
         <file>boosted_doctor/boosted_doctor.vescpkg</file>
         <file>dash16/dash16.vescpkg</file>
