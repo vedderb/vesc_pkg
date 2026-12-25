@@ -1,3 +1,4 @@
 [submodule "c_libs/express/RVfplib"]
 	path = c_libs/express/RVfplib
 	url = https://github.com/pulp-platform/RVfplib.git
+	ignore = untracked

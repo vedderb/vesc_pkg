@@ -78,7 +78,7 @@ $(TARGET): $(OBJECTS)
 	$(PYTHON) $(VESC_C_LIB_PATH)/conv.py -f $@.bin -n $@ > $@.lisp
 
 clean:
-	rm -f $(OBJECTS) $(TARGET).elf $(TARGET).list $(TARGET).lisp $(TARGET).bin
+	rm -f $(OBJECTS) $(TARGET).elf $(TARGET).list $(TARGET).lisp $(TARGET).bin $(ADD_TO_CLEAN)
 else ifeq ($(ARCH),esp32)
 # ======================================================================
 #  VESC Express   Native-lib rules (PIC blob for LispBM)
