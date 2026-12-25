@@ -7,6 +7,7 @@ PKGS += lib_tca9534 UnleashedCreativityLights wheelie_limiter wheel-e
 PKGS += mt6701_config dash_esc vesc_scooter_support lib_esp_led_strip vl_link_status
 PKGS += scooter_dashboard_support vesc_x3_bridge legacy_dc_dpv
 PKGS += dash_vdisp slcan_adapter swd_prog standstill_sat sat_detect sampled_data scope
+PKGS += vl_io_39p lib_io_39p
 
 TEST_PKGS = blacktip_dpv
 

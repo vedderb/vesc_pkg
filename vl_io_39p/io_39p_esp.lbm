@@ -1,0 +1,126 @@
+; Reads the switches and drives outputs 1 to 4 of the 39-pin connector, for a
+; script on the motor controller. The README describes the CAN frames.
+
+(def io-inputs 0u32)      ; The inputs after the filter, as in bytes 2 to 5 of the state
+(def io-inputs-time 0)    ; When they were read
+(def io-sample-1 nil)     ; The last sample
+(def io-sample-2 nil)     ; The one before it
+(def io-rate 0)           ; How often to send them, in Hz
+(def io-due 0.0)          ; Increases by 1 each time they should be sent
+(def io-user-fn nil)      ; Function of the script for other events
+
+@const-start
+
+; Read all pins of the TCA9535 with the inputs pulled up (pull 1) or down (0).
+; Pins 0 to 7 are the upper byte and 10 to 17 the lower. Returns nil on failure.
+(defun io-read-pins (pull) {
+        (var buf (bufcreate 2))
+        ; Pin 17 sets the pull. It is bit 7 of registers 3 (output) and 7 (direction).
+        (i2c-tx-rx 0x20 (list 3 (if (= pull 1) 0xFF 0x7F)))
+        (i2c-tx-rx 0x20 '(7 0x7F))
+        (sleep 0.002)
+        (if (= (i2c-tx-rx 0x20 '(0) buf) 0) ; 0 is success on the Express
+            (bufget-u16 buf 0)
+            nil
+        )
+})
+
+; One sample: the inputs pulled down in the upper 16 bits, pulled up in the lower
+(defun io-sample () {
+        (var down (io-read-pins 0))
+        (var up (io-read-pins 1))
+        (if (and down up) (bitwise-or (shl (to-u32 down) 16) up) nil)
+})
+
+; Take a sample and use what at least two of the last three say. This rejects noise.
+; After a failed sample it takes three good ones until the inputs are updated again.
+(defun io-read-inputs () {
+        (var a (io-sample))
+        (var b io-sample-1)
+        (var c io-sample-2)
+        (if (and a b c) {
+                (setq io-inputs (bitwise-or
+                        (bitwise-or (bitwise-and a b) (bitwise-and a c))
+                        (bitwise-and b c)
+                ))
+                (setq io-inputs-time (systime))
+        })
+        (setq io-sample-2 b)
+        (setq io-sample-1 a)
+})
+
+; Output n (0 to 3) is pin n and has PWM channel n. Duty is 0 to 10000, where 0
+; is off and 10000 on all the time.
+(defun io-set-output (n duty freq)
+    (if (= freq (ix io-freqs n))
+        (pwm-set-duty (/ duty 10000.0) n)
+        (if (and (>= freq 10) (<= freq 8000)) { ; What 13 bits can do
+                (pwm-start freq (/ duty 10000.0) n n 13)
+                (setix io-freqs n freq)
+        })
+))
+
+; The state of the inputs, for all devices on the bus
+(defun io-send-state () {
+        (var buf (bufcreate 6))
+        (bufset-u8 buf 0 (can-local-id))
+        (bufset-u8 buf 1 (if (< (secs-since io-inputs-time) 0.2) 1 0))
+        (bufset-u32 buf 2 io-inputs)
+        (can-send-sid 391 buf)
+})
+
+; Read the inputs and send them directly after that when it is time, so that they
+; are as new as possible. The samples are not in step with the rate, so the time
+; between two frames varies, but on average it is right.
+(defun io-read-and-send () {
+        (var start (systime))
+        (io-read-inputs)
+        (setq io-due (+ io-due (* io-rate (secs-since start))))
+        (if (>= io-due 1.0) {
+                (io-send-state)
+                (setq io-due (mod io-due 1.0))
+        })
+})
+
+; Commands from the motor controller. Returns true for them.
+(defun io-proc-sid (id data)
+    (if (and (= id 390) (= (buflen data) 6) (= (bufget-u8 data 0) (can-local-id))) {
+            (var n (bufget-u8 data 1)) ; 1 to 4 is an output and 5 the rate
+            (var value (bufget-u16 data 2))
+            (cond
+                ((and (>= n 1) (<= n 4)) (io-set-output (- n 1) value (bufget-u16 data 4)))
+                ((= n 5) (setq io-rate value))
+            )
+            t
+}))
+
+; Give the function of the script that gets all events that are not used here
+(defun io-set-handler (f) (setq io-user-fn f))
+
+; With trap an error in the function of the script does not stop this thread
+(defun io-event-handler ()
+    (loopwhile t
+        (recv ((? event)
+            (if (not (match event
+                        ((event-can-sid . ((? id) . (? data))) (io-proc-sid id data))
+                        (_ nil)
+                ))
+                (if io-user-fn (trap (io-user-fn event)))
+        ))
+)))
+
+(defun io-start () {
+        (loopwhile (not (main-init-done)) (sleep 0.1))
+
+        (def io-freqs (list 0 0 0 0))
+        (looprange n 0 4 (io-set-output n 0 500))
+
+        (i2c-start 'rate-100k 21 20)
+
+        (loopwhile-thd ("IO Inputs" 150) t (io-read-and-send))
+
+        (event-register-handler (spawn "IO Events" 250 io-event-handler))
+        (event-enable 'event-can-sid)
+})
+
+@const-end

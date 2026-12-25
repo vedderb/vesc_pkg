@@ -50,6 +50,8 @@
         <file>slcan_adapter/slcan_adapter.vescpkg</file>
         <file>swd_prog/swd_prog.vescpkg</file>
         <file>swd_prog/swd_prog_express.vescpkg</file>
+        <file>vl_io_39p/vl_io_39p.vescpkg</file>
+        <file>lib_io_39p/io_39p.vescpkg</file>
    </qresource>
 </RCC>
 

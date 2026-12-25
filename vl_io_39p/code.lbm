@@ -1,0 +1,7 @@
+; VL IO 39P: runs on the Express in VESC Maxim, Maxim+ and Pronto.
+; A script of your own can do the same three lines, see the README.
+
+(import "io_39p_esp.lbm" 'io-39p-esp)
+(read-eval-program io-39p-esp)
+
+(io-start)
