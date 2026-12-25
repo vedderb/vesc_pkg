@@ -91,6 +91,20 @@ make clean
 make VESC_TOOL=/path/to/vesc_tool
 ```
 
+### Testing the package archive
+
+To test the packages in VESC Tool on your computer before they are published, run
+```sh
+make clean
+make install
+```
+
+This builds the package archive and uses it in place of the one that VESC Tool has downloaded. It needs VESC Tool 8.00 or later. Restart VESC Tool afterwards if it is open. On Windows it has to be closed first.
+
+The **Update Archive**-button in VESC Tool, or `vesc_tool --downloadPackageArchive`, gets the published archive back.
+
+Packages that import a library with a path that starts with **://vesc_packages/** get it from the archive that VESC Tool has when they are built. After changing such a library, run the two commands twice to also get the new version in the packages that import it.
+
 ### Native libraries for the VESC Express
 
 The build rules for VESC Express native libraries (see `c_libs/examples/express_extension`) use [RVfplib](https://github.com/pulp-platform/RVfplib) for soft-float support on the RISC-V targets. It is included as a git submodule, so it has to be initialized before building:

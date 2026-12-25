@@ -11,19 +11,25 @@ PKGS += vl_io_39p lib_io_39p
 
 TEST_PKGS = blacktip_dpv
 
+VESC_TOOL ?= vesc_tool
+
 all: vesc_pkg_all.rcc
 
 vesc_pkg_all.rcc: $(PKGS)
 	rcc -binary res_all.qrc -o vesc_pkg_all.rcc
+
+# Use the archive in VESC Tool on this computer, in place of the downloaded one
+install: vesc_pkg_all.rcc
+	$(VESC_TOOL) --installPackageArchive vesc_pkg_all.rcc
 
 test: $(TEST_PKGS)
 
 clean: $(PKGS)
 
 $(PKGS):
-	$(MAKE) -C $@ $(MAKECMDGOALS)
+	$(MAKE) -C $@ $(MAKECMDGOALS:install=all)
 
 # It imports the libraries
 vl_bike_39p: lib_io_39p lib_code_server
 
-.PHONY: all clean test $(PKGS)
+.PHONY: all install clean test $(PKGS)
