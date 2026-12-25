@@ -118,7 +118,7 @@
                         (map
                             (fn (e) ; For every element in that row
                                 (cond
-                                    ((eq (type-of e) type-array) (str-from-n id e))
+                                    ((eq (type-of e) type-array) (str-replace e "%d" (str-from-n id)))
                                     ((eq (type-of e) type-list) (map (fn (x) (if (eq x 'id) id x)) e))
                                     (true e)
                                 )
