@@ -99,7 +99,7 @@ make clean
 make install
 ```
 
-This builds the package archive and uses it in place of the one that VESC Tool has downloaded. It needs VESC Tool 8.00 or later. Restart VESC Tool afterwards if it is open. On Windows it has to be closed first.
+This builds the package archive and uses it in place of the one that VESC Tool has downloaded. It needs VESC Tool 8.00 or later. If VESC Tool is open, press **Refresh** on the VESC Packages page afterwards. On Windows it has to be closed before `make install`.
 
 The **Update Archive**-button in VESC Tool, or `vesc_tool --downloadPackageArchive`, gets the published archive back.
 
