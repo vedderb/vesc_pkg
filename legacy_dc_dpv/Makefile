@@ -9,6 +9,6 @@ legacy_dc_dpv: legacy_dc_dpv.vescpkg
 	# Nothing
 
 clean:
-	rm legacy_dc_dpv.vescpkg
+	rm -f legacy_dc_dpv.vescpkg
 
 .PHONY: all clean legacy_dc_dpv"
