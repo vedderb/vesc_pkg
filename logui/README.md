@@ -25,6 +25,10 @@ The ID of the logger on the CAN-bus. Setting id to -1 will send log data to the 
 
 Rate at which data is logged in Hz.
 
+### Efficient Binary Logs
+
+VESC Express writes `.vesclog` files, which are 10 to 20 times smaller than CSV. VESC Tool reads and saves them as CSV. Older firmware writes CSV.
+
 ## Button Functions
 
 The UI has three buttons with the following functions:
