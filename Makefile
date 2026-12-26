@@ -10,6 +10,9 @@ PKGS += dash_vdisp slcan_adapter swd_prog standstill_sat
 
 TEST_PKGS = blacktip_dpv
 
+# Packages with a CMakeLists.txt are built with CMake, see README.md
+CMAKE_PKGS = $(patsubst %/CMakeLists.txt,%,$(wildcard $(PKGS:=/CMakeLists.txt)))
+
 all: vesc_pkg_all.rcc
 
 vesc_pkg_all.rcc: $(PKGS)
@@ -19,7 +22,16 @@ test: $(TEST_PKGS)
 
 clean: $(PKGS)
 
-$(PKGS):
+$(filter-out $(CMAKE_PKGS),$(PKGS)):
 	$(MAKE) -C $@ $(MAKECMDGOALS)
+
+$(CMAKE_PKGS):
+ifneq ($(filter clean,$(MAKECMDGOALS)),)
+	rm -rf $@/build
+endif
+ifneq ($(MAKECMDGOALS),clean)
+	cmake -S $@ --preset package $(if $(VESC_TOOL),-DVESC_TOOL="$(VESC_TOOL)")
+	+cmake --build $@/build
+endif
 
 .PHONY: all clean test $(PKGS)
