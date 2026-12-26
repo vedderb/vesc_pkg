@@ -39,7 +39,7 @@ The lever is read on the display and sent to the controller as ADC2, so it needs
 
 If no dash_esc frame arrives for three seconds the display reads the standard CAN status frames directly. The Controller section can force either mode and shows which is live.
 
-Speed, duty, voltage, input current and both temperatures still work, and a VESC BMS is read for charge and pack temperature. Watt hours, amp hours, odometer, range, efficiency, fault names, pitch, cruise, turn signals, high beam and kickstand are not in any status frame. Trip becomes distance since the controller booted.
+Duty, voltage, input current and both temperatures still work, and a VESC BMS is read for charge and pack temperature. Watt hours, amp hours, odometer, range, efficiency, fault names, pitch, cruise, turn signals, high beam and kickstand are not in any status frame. The motor poles, gearing and wheel are not known either, so the speed is shown in kERPM and there is no trip distance.
 
 Drive modes need dash_esc. The mode still changes on screen and is broadcast, but nothing applies it.
 

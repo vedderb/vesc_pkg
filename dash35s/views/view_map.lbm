@@ -208,10 +208,10 @@
 })
 
 (defun map-update-hud (force) {
-    (var speed (if (speed-live) (round (abs (u-speed (speed-kmh))))))
+    (var speed (if (speed-live) (round (abs (speed-shown)))))
     (var charge (if (soc-live) (battery-soc-percent) -1))
     (var cruise (and (icon-on 5) (cruise-live) (round (u-speed cruise-control-speed))))
-    (var state (list speed charge cruise))
+    (var state (list speed charge cruise (speed-erpm)))
     (if (or force (not-eq map-last-hud state)) {
         (setq map-last-hud state)
         (setq map-hud-tint (list 0 color-bg))
@@ -227,7 +227,7 @@
         (if (> charge 0)
             (img-arc map-pack-hud 41 41 38 138 (+ 138 (* charge 2.64)) 6 '(thickness 3) '(rounded)))
         (ttf-txt-center (if speed (page-number speed "%.0f") "--") font-32 map-speed-hud '(0 1 2 3) 45)
-        (ttf-txt-center (u-speed-str) font-16 map-speed-hud '(0 1 2 7) 64)
+        (ttf-txt-center (speed-unit) font-16 map-speed-hud '(0 1 2 7) 64)
         (ttf-txt-center (if (>= charge 0) (str-from-n charge "%d") "--") font-32 map-pack-hud '(0 1 2 3) 45)
         (ttf-txt-center "%" font-16 map-pack-hud '(0 1 2 7) 64)
         true

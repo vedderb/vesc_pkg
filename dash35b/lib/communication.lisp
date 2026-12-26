@@ -21,7 +21,7 @@
                     ; Override speed if configured to use GPS speed
                     (if config-gnss-use-speed
                         (def stats-kmh (gnss-speed))
-                        (def stats-kmh (/ (bufget-i16 data 4) 10.0))
+                        (if (not standalone-active) (def stats-kmh (/ (bufget-i16 data 4) 10.0)))
                     )
 
                     (def stats-kw (/ (bufget-i16 data 6) 100.0))

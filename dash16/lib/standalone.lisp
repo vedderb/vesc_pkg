@@ -6,7 +6,7 @@
 ; directly with get-bms-val, which never depended on dash_esc either.
 ;
 ; What cannot be recovered this way, because it is in no status frame:
-; watt hours, amp hours, odometer, fault codes, IMU pitch, average and peak
+; speed, distance, watt hours, amp hours, odometer, fault codes, IMU pitch, average and peak
 ; current, cruise state, indicators, high beam and kickstand.
 
 ; True while the display is sourcing its own telemetry.
@@ -55,10 +55,9 @@
 ; Fill the same globals the dash_esc handler writes, so every view carries on
 ; reading exactly what it read before.
 (defun standalone-sample (id) {
-        (var speed (canget-speed id))
         (if config-gnss-use-speed
             (def stats-kmh (gnss-speed))
-            (def stats-kmh (* (abs speed) 3.6))
+            (def stats-kmh (/ (abs (canget-rpm id)) 1000.0)) ; See speed-erpm
         )
 
         (def stats-duty (canget-duty id))
@@ -69,11 +68,6 @@
         (var i-in (canget-current-in id))
         (def stats-amps-now i-in)
         (def stats-kw (/ (* i-in stats-vin) 1000.0))
-
-        ; canget-dist is distance since the controller booted, not an odometer.
-        ; It is shown as the trip and the odometer is left alone rather than
-        ; filled with a number that resets on every power cycle.
-        (def stats-km (/ (canget-dist id) 1000.0))
 
         ; A VESC BMS reaches the display on its own, so state of charge and
         ; pack temperature survive without dash_esc when one is fitted.
@@ -93,6 +87,9 @@
             (var want (standalone-should-run))
 
             (if (not-eq want standalone-active) {
+                    ; The unit of the speed changes
+                    (def stats-kmh 0)
+                    (def stats-kmh-max 0)
                     (setq standalone-active want)
                     (setq view-force-static true)
                     (setq view-force-pages true)

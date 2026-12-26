@@ -30,7 +30,7 @@ Drive mode values live in dash_esc. The display sends the mode and the controlle
 
 ## Running without dash_esc
 
-If no dash_esc frame arrives for three seconds the display reads the standard CAN status frames directly. Speed, duty, voltage, input current and both temperatures still work, and a VESC BMS is read for charge and the cell page. Watt hours, amp hours, odometer, range, efficiency, fault names, pitch, cruise, turn signals, high beam and kickstand are not in any status frame. Trip becomes distance since the controller booted.
+If no dash_esc frame arrives for three seconds the display reads the standard CAN status frames directly. Duty, voltage, input current and both temperatures still work, and a VESC BMS is read for charge and the cell page. Watt hours, amp hours, odometer, range, efficiency, fault names, pitch, cruise, turn signals, high beam and kickstand are not in any status frame. The motor poles, gearing and wheel are not known either, so the speed is shown in kERPM and there is no trip distance.
 
 Drive modes need dash_esc.
 

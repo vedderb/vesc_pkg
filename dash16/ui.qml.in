@@ -345,10 +345,10 @@ Item {
                         wrapMode: Text.WordWrap
                         color: Utility.getAppHexColor("lightText")
                         text: "Without dash_esc the display reads standard CAN " +
-                              "status frames. Speed, duty, voltage, current and " +
-                              "both temperatures still work, and a VESC BMS still " +
+                              "status frames. Duty, voltage, current and both " +
+                              "temperatures still work, the speed is shown in kERPM, and a VESC BMS still " +
                               "gives charge and pack temperature.\n\n" +
-                              "These do not: watt hours, amp hours, odometer, " +
+                              "These do not: trip, watt hours, amp hours, odometer, " +
                               "range, efficiency, fault names, IMU pitch, average " +
                               "and peak current, cruise control, turn signals, " +
                               "high beam and kickstand. Trip shows distance since " +

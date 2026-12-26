@@ -84,6 +84,7 @@
 ; Selecting reverse flips the throttle on the controller, so it is only
 ; allowed at a standstill, the way a car will not take R while rolling.
 (def reverse-max-kmh 3.0)
+(def reverse-max-kerpm 0.5) ; Without dash_esc, see speed-erpm
 
 ; 0 nothing        1 next page      2 previous page   3 drive mode up
 ; 4 drive mode down 5 lights        6 cruise control  7 reverse
@@ -98,7 +99,7 @@
         ((= a 6) (setq light-on (not light-on)))
         ((= a 8) (comm-send-event 0))
         ((= a 9) (comm-send-event 2)) ; start or stop logging on the controller
-        ((= a 10) (if (< (abs stats-kmh) reverse-max-kmh) (mode-set 0)))
+        ((= a 10) (if (< (abs stats-kmh) (if (speed-erpm) reverse-max-kerpm reverse-max-kmh)) (mode-set 0)))
         (t nil)
 ))
 

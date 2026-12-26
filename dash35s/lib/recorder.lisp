@@ -134,7 +134,7 @@
 })
 
 (defun rec-send (final) {
-    (var speed (if (speed-live) (speed-kmh)))
+    (var speed (if (and (speed-live) (not (speed-erpm))) (speed-kmh)))
     (if (and speed (> speed rec-peak)) (setq rec-peak speed))
     (log-send-f32 -2 0 rec-sequence (secs-since rec-started)
         (* 1000.0 (- (second stats-moving) (first rec-origin)))
@@ -148,7 +148,7 @@
     (if (voltage-live) (log-send-f32 -2 17 stats-vin))
     (if (soc-live) (log-send-f32 -2 18 (* stats-battery-soc 100.0)))
     (if (temps-live) (log-send-f32 -2 19 stats-temp-esc stats-temp-motor))
-    (if (or (trip-live) (and standalone-active (esc-live))) (log-send-f32 -2 21 (* stats-km 1000.0)))
+    (if (trip-live) (log-send-f32 -2 21 (* stats-km 1000.0)))
     (if (sid-live 21) (log-send-f32 -2 22 stats-angle-pitch))
 
     (var fix (map-fix))

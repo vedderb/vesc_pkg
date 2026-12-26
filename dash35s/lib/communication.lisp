@@ -20,6 +20,10 @@
 (defun esc-live () (recent stats-speed-at 0.6))
 (defun speed-live () (or (number? gps-kmh) (esc-live)))
 (defun speed-kmh () (if gps-kmh gps-kmh stats-kmh))
+; Without dash_esc and GPS stats-kmh is in kERPM, as the motor poles, the gearing and the wheel are not known here
+(defun speed-erpm () (and standalone-active (not gps-kmh)))
+(defun speed-shown () (if (speed-erpm) stats-kmh (u-speed (speed-kmh))))
+(defun speed-unit () (if (speed-erpm) "kERPM" (u-speed-str)))
 (defun voltage-live () (if standalone-active (esc-live) (sid-live 24)))
 (defun soc-live ()
     (or battery-a-connected
@@ -83,7 +87,7 @@
                 (def stats-battery-soc (/ (bufget-i16 data 0) 1000.0)))
             (def stats-duty (/ (bufget-i16 data 2) 1000.0))
 
-            (def stats-kmh (/ (bufget-i16 data 4) 10.0))
+            (if (not standalone-active) (def stats-kmh (/ (bufget-i16 data 4) 10.0)))
             (def stats-kw (/ (bufget-i16 data 6) 100.0))
             (setq stats-speed-at (systime))
             (def stats-updated true)

@@ -4,7 +4,7 @@
 
 (defun dashboard-draw-speed (buffer speed) {
     (var number (str-from-n (abs speed) "%.0f"))
-    (var unit (u-speed-str))
+    (var unit (speed-unit))
     (var unit-offset (+ (first (ttf-text-dims font-90 number)) 10))
     (var width (+ unit-offset (first (ttf-text-dims font-24 unit))))
     (var buffer-width (first (img-dims buffer)))
@@ -215,8 +215,8 @@
     })
     (if (not settings-focus-ride) (ride-draw-slots force))
 
-    (var speed-state (list (if (speed-live) (round (u-speed (speed-kmh))))
-        (and battery-a-connected battery-a-charging) battery-a-chg-time))
+    (var speed-state (list (if (speed-live) (round (speed-shown)))
+        (and battery-a-connected battery-a-charging) battery-a-chg-time (speed-erpm)))
     (var esc (if (temps-live) stats-temp-esc -200))
     (var motor (if (temps-live) stats-temp-motor -200))
     (var charge (if (soc-live) (battery-soc-percent)))

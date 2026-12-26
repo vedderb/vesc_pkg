@@ -1,5 +1,5 @@
-; Without dash_esc. Status frames carry speed, duty, voltage, current and
-; temps, but not Wh, Ah, odometer or faults.
+; Without dash_esc. Status frames carry ERPM, duty, voltage, current and
+; temps, but not speed, distance, Wh, Ah, odometer or faults.
 
 (def standalone-active false)
 
@@ -35,10 +35,9 @@
 ))
 
 (defun standalone-sample (id) {
-        (var speed (canget-speed id))
         (if config-gnss-use-speed
             (def stats-kmh (gnss-speed))
-            (def stats-kmh (* (abs speed) 3.6))
+            (def stats-kmh (/ (abs (canget-rpm id)) 1000.0)) ; See speed-erpm
         )
 
         (def stats-duty (canget-duty id))
@@ -49,9 +48,6 @@
         (var i-in (canget-current-in id))
         (def stats-amps-now i-in)
         (def stats-kw (/ (* i-in stats-vin) 1000.0))
-
-        ; Since controller boot, not an odometer
-        (def stats-km (/ (canget-dist id) 1000.0))
 
         (if (> (get-bms-val 'bms-cell-num) 0) {
                 (def stats-battery-soc (get-bms-val 'bms-soc))
@@ -69,6 +65,9 @@
             (var want (standalone-should-run))
 
             (if (not-eq want standalone-active) {
+                    ; The unit of the speed changes
+                    (def stats-kmh 0)
+                    (def stats-kmh-max 0)
                     (setq standalone-active want)
                     (setq view-force-static true)
                     (setq view-force-pages true)

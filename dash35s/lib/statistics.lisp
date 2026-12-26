@@ -130,10 +130,12 @@
 
     (if (speed-live) {
         (var speed (abs (speed-kmh)))
-        (if (> speed stats-kmh-max) (setq stats-kmh-max speed))
+        (var erpm (speed-erpm))
+        (if (and (not erpm) (> speed stats-kmh-max)) (setq stats-kmh-max speed))
         (if (< speed 1.0) (setq stats-stopped (+ stats-stopped elapsed)) {
             (setix stats-moving 0 (+ (first stats-moving) elapsed))
-            (setix stats-moving 1 (+ (second stats-moving) (/ (* speed elapsed) 3600.0)))
+            (if (not erpm)
+                (setix stats-moving 1 (+ (second stats-moving) (/ (* speed elapsed) 3600.0))))
             (if (and voltage (or (not stats-vin-min) (< stats-vin stats-vin-min)))
                 (setq stats-vin-min stats-vin))
         })
@@ -165,12 +167,12 @@
         ((or (= i 6) (= i 7)) (temps-live))
         ((= i 8) (battery-temp-live))
         ((= i 17) (sid-live 21))
-        ((= i 10) (if standalone-active (esc-live) (trip-live)))
+        ((= i 10) (trip-live))
         ((= i 11) (sid-live 24))
         ((or (= i 12) (= i 13)) (trip-live))
         ((= i 14) (or battery-a-connected (sid-live 23)))
         ((= i 15) (sid-live 23))
-        ((= i 16) (or stats-speed-at gps-kmh (> stats-kmh-max 0)))
+        ((= i 16) (or (and (or stats-speed-at gps-kmh) (not (speed-erpm))) (> stats-kmh-max 0)))
         (t (esc-live))))
 
 (def slot-catalog '(
@@ -196,7 +198,7 @@
 
 (defun slot-value (i)
     (cond
-        ((= i 0) (u-speed (speed-kmh)))
+        ((= i 0) (speed-shown))
         ((= i 1) (* 100.0 stats-battery-soc))
         ((= i 2) stats-amps-now)
         ((= i 3) (if (= stats-vin 0) 0.0 (/ (* stats-kw 1000.0) stats-vin)))
@@ -217,7 +219,8 @@
 
 (defun slot-unit (i)
     (cond
-        ((or (= i 0) (= i 16)) (u-speed-str))
+        ((= i 0) (speed-unit))
+        ((= i 16) (u-speed-str))
         ((or (= i 6) (= i 7) (= i 8)) (u-temp-str))
         ((or (= i 10) (= i 11)) (u-dist-str))
         (t (ix (ix slot-catalog i) 1))))

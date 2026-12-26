@@ -512,9 +512,9 @@ Item {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
                         color: Utility.getAppHexColor("lightText")
-                        text: "Without dash_esc: speed, duty, voltage, current and " +
-                              "temperatures work, and a VESC BMS still gives charge " +
-                              "and the cell page. Watt hours, amp hours, odometer, " +
+                        text: "Without dash_esc: duty, voltage, current and " +
+                              "temperatures work, the speed is shown in kERPM, and a VESC BMS still gives charge " +
+                              "and the cell page. Trip, watt hours, amp hours, odometer, " +
                               "range, efficiency, fault names, pitch, cruise, " +
                               "signals, high beam and kickstand do not. Modes are " +
                               "sent as a temporary profile, cleared by a power cycle."

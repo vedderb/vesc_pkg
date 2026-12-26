@@ -23,7 +23,7 @@
         (t (> (secs-since dash-esc-last) dash-esc-timeout))))
 
 (defun standalone-sample (id) {
-    (def stats-kmh (* (abs (canget-speed id)) 3.6))
+    (def stats-kmh (/ (abs (canget-rpm id)) 1000.0)) ; See speed-erpm
     (def stats-duty (canget-duty id))
     (def stats-vin (canget-vin id))
     (def stats-temp-esc (canget-temp-fet id))
@@ -33,7 +33,6 @@
     (def stats-amps-now i-in)
     (def stats-kw (/ (* i-in stats-vin) 1000.0))
 
-    (def stats-km (/ (canget-dist id) 1000.0))
     (setq stats-speed-at (systime))
 
     (if (and (> (get-bms-val 'bms-cell-num) 0) (< (get-bms-val 'bms-msg-age) 5.0)) {
@@ -53,6 +52,7 @@
         (var want (standalone-should-run))
 
         (if (not-eq want standalone-active) {
+            (def stats-kmh 0) ; The unit of the speed changes
             (setq standalone-active want)
             (setq view-force-static true)
             (setq view-force-pages true)
