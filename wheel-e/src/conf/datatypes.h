@@ -41,6 +41,12 @@ typedef enum {
 } WheelieButtonMode;
 
 typedef enum {
+    WHEELIE_MODE_OFF = 0,
+    WHEELIE_MODE_BALANCE,
+    WHEELIE_MODE_ANTI_LOOP,
+} WheelieMode;
+
+typedef enum {
     LED_MODE_OFF = 0,
     LED_MODE_INTERNAL = 0x1,
     LED_MODE_EXTERNAL = 0x2,
@@ -192,6 +198,8 @@ typedef struct {
     CfgHapticTone duty;
     CfgHapticTone error;
     CfgHapticTone vibrate;
+    CfgHapticTone notification;
+    float horn_strength;
     float min_strength;
     float strength_curvature;
     float max_strength_speed;
@@ -359,7 +367,7 @@ typedef struct {
     float throttle_regen_percent;
 
     // Bike Wheelie mode
-    bool wheelie_enabled;
+    WheelieMode wheelie_enabled;
     float wheelie_target_pitch;
     float wheelie_entry_rate;
     float wheelie_entry_rate_factor;

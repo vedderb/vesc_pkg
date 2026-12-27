@@ -55,7 +55,9 @@
     S(footpad.adc_left, "adc_left")                                                                \
     S(footpad.adc_right, "adc_right")                                                              \
     S(remote.input, "remote.input")                                                                \
-    S(throttle_val, "throttle_val")
+    S(throttle_val, "throttle_val")                                                                \
+    S(anti_loop_mult_value, "anti_loop_mult")                                                      \
+    S(float_conf.wheelie_enabled, "wheelie_enabled")
 
 #define RT_DATA_RUNTIME_ITEMS(S, R)                                                                \
     R(setpoint, "setpoint")                                                                        \

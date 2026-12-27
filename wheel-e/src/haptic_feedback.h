@@ -42,6 +42,18 @@ typedef struct {
     time_t tone_timer;
     bool is_playing;
     bool can_change_type;
+
+    // One-shot confirmation tone (e.g. wheelie mode switch via the wheelie button,
+    // see mode_switch_update() in main.c). Mutually exclusive with the alert tones
+    // above in practice: those only ever play in STATE_RUNNING, this only outside it.
+    // Uses motor_control_play_tone()/stop_tone() directly (not motor_control_play_click(),
+    // whose intensity (mc->click_current) defaults to 0A / "stealthy" and would make this
+    // silent by default) so it has its own guaranteed-audible minimum intensity, see
+    // TONE_MODE_CURRENT_MIN in haptic_feedback.c.
+    time_t mode_switch_tone_timer;
+    uint8_t mode_switch_tone_clicks_left;
+    bool mode_switch_tone_sustained;
+    bool mode_switch_tone_on;
 } HapticFeedback;
 
 void haptic_feedback_init(HapticFeedback *hf);
@@ -56,3 +68,23 @@ void haptic_feedback_update(
     const AlertTracker *at,
     const Time *time
 );
+
+/**
+ * Starts a one-shot confirmation tone (audible, via foc_play_tone with the notification
+ * frequency/strength): `clicks` short clicks, or (if `sustained`) a single longer tone.
+ * Call haptic_feedback_mode_switch_update() every tick afterwards to play it out.
+ */
+void haptic_feedback_play_mode_switch(
+    HapticFeedback *hf, const Time *time, uint8_t clicks, bool sustained
+);
+
+/**
+ * Services a tone started by haptic_feedback_play_mode_switch(). Call once per
+ * main-loop tick.
+ */
+void haptic_feedback_mode_switch_update(HapticFeedback *hf, const Time *time);
+
+/**
+ * Starts (on) or stops the audible horn at haptic.horn.strength.
+ */
+void haptic_feedback_horn(HapticFeedback *hf, bool on);

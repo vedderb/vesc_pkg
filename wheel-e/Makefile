@@ -7,7 +7,7 @@ OLDVT ?= 0
 
 all: wheel-e.vescpkg
 
-wheel-e.vescpkg: src lisp/package.lisp package_README-gen.md ui.qml
+wheel-e.vescpkg: src lisp/package.lisp package_README-gen.md ui.qml resources/icon.svg resources/icon_light.svg
 ifeq ($(OLDVT), 1)
 	$(VESC_TOOL) --buildPkg "wheel-e.vescpkg:lisp/package.lisp:ui.qml:0:package_README-gen.md:Wheel-E"
 else

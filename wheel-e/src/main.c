@@ -67,6 +67,20 @@ HEADER
 #define WHEELIE_LEAD_TOLERANCE_MULT 2.0f
 #define WHEELIE_LEAD_MAX_FRACTION 0.4f
 
+// Anti-loop (WHEELIE_MODE_ANTI_LOOP) pitch-rate D-term tuning: internal constants,
+// not exposed as config, analogous to the predictive damping in stand-alone
+// wheelie-assist controllers.
+#define ANTI_LOOP_RATE_LPF_CUTOFF 3.5f  // Hz, smooths pitch_rate for the D-term
+#define ANTI_LOOP_RATE_LOOKAHEAD 0.05f  // s, how far ahead the pitch rate predicts pitch
+
+// Wheelie mode switch via the wheelie button (WHEELIE_BTN_DOWN/HOLD, stationary only):
+// internal constants, not exposed as config. The confirmation tone itself is played
+// via haptic_feedback_play_mode_switch()/haptic_feedback_mode_switch_update().
+#define MODE_SWITCH_CLICK_WINDOW 0.4f  // s, max gap between clicks in a multi-click burst
+#define CRUISE_HOLD_TIME                                                                           \
+    1.0f  // s, cruise button hold time that sounds the horn instead of toggling
+#define MODE_SWITCH_HOLD_TIME 1.0f  // s, press-and-hold duration to switch back to Off
+
 typedef enum {
     BEEP_NONE = 0,
     BEEP_LV = 1,
@@ -170,6 +184,8 @@ static void main_freq_update_reconfigure(float frequency) {
     remote_configure(&d->remote, &d->float_conf, frequency);
 
     reverse_stop_configure(&d->reverse_stop, frequency);
+
+    ema_configure(&d->anti_loop_rate, ANTI_LOOP_RATE_LPF_CUTOFF, frequency);
 }
 
 // Reconfigures all components dependent on the IMU loop frequency.
@@ -272,6 +288,7 @@ static void reset_runtime_vars(Data *d) {
     d->wheelie_throttle_locked = true;
     d->cruise_pid_i = 0;
     ema_reset(&d->balance_current, 0.0f);
+    ema_reset(&d->anti_loop_rate, 0.0f);
 
     // Set values for startup
     d->setpoint = d->imu.balance_pitch;
@@ -289,6 +306,8 @@ static void engage(Data *d) {
 
     state_engage(&d->state);
     timer_refresh(&d->time, &d->time.engage_timer);
+    timer_refresh(&d->time, &d->fault_switch_timer);
+    timer_refresh(&d->time, &d->fault_switch_half_timer);
     data_recorder_trigger(&d->data_record, true);
 }
 
@@ -400,10 +419,12 @@ static bool check_faults(Data *d) {
                     return true;
                 }
                 // low speed (below 6 x half-fault threshold speed):
-                else if ((d->motor.abs_erpm < d->float_conf.fault_adc_half_erpm * 6) &&
-                         timer_older_ms(
-                             &d->time, d->fault_switch_timer, d->float_conf.fault_delay_switch_half
-                         )) {
+                else if (
+                    (d->motor.abs_erpm < d->float_conf.fault_adc_half_erpm * 6) &&
+                    timer_older_ms(
+                        &d->time, d->fault_switch_timer, d->float_conf.fault_delay_switch_half
+                    )
+                ) {
                     state_stop(&d->state, STOP_SWITCH_FULL);
                     return true;
                 }
@@ -501,17 +522,21 @@ static void calculate_setpoint_target(Data *d) {
         } else {
             d->state.sat = SAT_NONE;
         }
-    } else if (d->float_conf.fault_reversestop_enabled && reverse_stop_active(&d->reverse_stop) &&
-               !d->state.darkride) {
+    } else if (
+        d->float_conf.fault_reversestop_enabled && reverse_stop_active(&d->reverse_stop) &&
+        !d->state.darkride
+    ) {
         d->setpoint_target = reverse_stop_setpoint(&d->reverse_stop);
         d->state.sat = SAT_REVERSESTOP;
-    } else if (d->state.mode != MODE_FLYWHEEL &&
-               // not normal, either wheelslip or wheel getting stuck
-               fabsf(d->motor.acceleration.value) > 10000 &&
-               sign(d->motor.acceleration.value) == d->motor.erpm_sign &&
-               d->motor.duty_cycle.value > 0.3 &&
-               // acceleration can jump a lot at very low speeds
-               d->motor.abs_erpm > 2000) {
+    } else if (
+        d->state.mode != MODE_FLYWHEEL &&
+        // not normal, either wheelslip or wheel getting stuck
+        fabsf(d->motor.acceleration.value) > 10000 &&
+        sign(d->motor.acceleration.value) == d->motor.erpm_sign &&
+        d->motor.duty_cycle.value > 0.3 &&
+        // acceleration can jump a lot at very low speeds
+        d->motor.abs_erpm > 2000
+    ) {
         d->state.wheelslip = true;
         d->state.sat = SAT_NONE;
         timer_refresh(&d->time, &d->wheelslip_timer);
@@ -548,9 +573,11 @@ static void calculate_setpoint_target(Data *d) {
         if (d->state.mode != MODE_FLYWHEEL) {
             d->state.sat = SAT_PB_DUTY;
         }
-    } else if (d->motor.duty_cycle.value > 0.05 &&
-               (d->motor.batt_voltage > d->motor.hv_threshold ||
-                bms_is_fault(&d->bms, BMSF_CELL_OVER_VOLTAGE))) {
+    } else if (
+        d->motor.duty_cycle.value > 0.05 &&
+        (d->motor.batt_voltage > d->motor.hv_threshold ||
+         bms_is_fault(&d->bms, BMSF_CELL_OVER_VOLTAGE))
+    ) {
         if (bms_is_fault(&d->bms, BMSF_CELL_OVER_VOLTAGE)) {
             d->beep_reason = BEEP_CELL_HV;
         } else {
@@ -612,9 +639,10 @@ static void calculate_setpoint_target(Data *d) {
             // The rider has 1 degree Celsius left before we start tilting back
             d->state.sat = SAT_NONE;
         }
-    } else if (bms_is_fault(&d->bms, BMSF_CELL_OVER_TEMP) ||
-               bms_is_fault(&d->bms, BMSF_CELL_UNDER_TEMP) ||
-               bms_is_fault(&d->bms, BMSF_OVER_TEMP)) {
+    } else if (
+        bms_is_fault(&d->bms, BMSF_CELL_OVER_TEMP) || bms_is_fault(&d->bms, BMSF_CELL_UNDER_TEMP) ||
+        bms_is_fault(&d->bms, BMSF_OVER_TEMP)
+    ) {
         // Use the angle from Low-Voltage tiltback, but slower speed from High-Voltage tiltback
         beep_alert(d, 3, true);
         if (bms_is_fault(&d->bms, BMSF_CELL_OVER_TEMP)) {
@@ -630,9 +658,11 @@ static void calculate_setpoint_target(Data *d) {
             d->setpoint_target = -d->float_conf.tiltback_lv_angle;
         }
         d->state.sat = SAT_PB_TEMPERATURE;
-    } else if (d->motor.duty_cycle.value > 0.05 &&
-               (d->motor.batt_voltage < d->motor.lv_threshold ||
-                bms_is_fault(&d->bms, BMSF_CELL_UNDER_VOLTAGE))) {
+    } else if (
+        d->motor.duty_cycle.value > 0.05 &&
+        (d->motor.batt_voltage < d->motor.lv_threshold ||
+         bms_is_fault(&d->bms, BMSF_CELL_UNDER_VOLTAGE))
+    ) {
         beep_alert(d, 3, false);
         if (bms_is_fault(&d->bms, BMSF_CELL_UNDER_VOLTAGE)) {
             d->beep_reason = BEEP_CELL_LV;
@@ -659,8 +689,9 @@ static void calculate_setpoint_target(Data *d) {
             d->state.sat = SAT_NONE;
             d->setpoint_target = 0;
         }
-    } else if (d->float_conf.tiltback_speed > 0.0 &&
-               fabsf(d->motor.speed) > d->float_conf.tiltback_speed) {
+    } else if (
+        d->float_conf.tiltback_speed > 0.0 && fabsf(d->motor.speed) > d->float_conf.tiltback_speed
+    ) {
         if (d->motor.speed > 0) {
             d->setpoint_target = d->float_conf.tiltback_duty_angle;
         } else {
@@ -768,6 +799,115 @@ static void pid_control(Data *d, float dt) {
     }
 
     motor_control_request_current(&d->motor_control, d->balance_current.value);
+}
+
+// Anti-loop throttle multiplier (WHEELIE_MODE_ANTI_LOOP, STATE_THROTTLE only): uses
+// wheelie_target_pitch as the center of the band and startup_pitch_tolerance (the same
+// tolerance already used for wheelie auto-entry) as the up/down offset, so no extra
+// parameters are needed. Throttle current is full (1.0) below
+// (center - startup_pitch_tolerance), fades linearly to 0 at
+// (center + startup_pitch_tolerance), and keeps fading to -1 (full reverse current) at
+// (center + 3 * startup_pitch_tolerance), so the board is pushed back down if the rider
+// doesn't let off in time. The pitch used is shifted ahead by a filtered pitch-rate
+// D-term, so a fast rotation starts the fade earlier than a slow approach would.
+static float anti_loop_mult(Data *d) {
+    ema_update(&d->anti_loop_rate, d->imu.pitch_rate);
+
+    float center = d->float_conf.wheelie_target_pitch;
+    float tolerance = fmaxf(d->float_conf.startup_pitch_tolerance, 0.1f);
+
+    float fade_start = center - tolerance;
+    float fade_zero = center + tolerance;
+    float fade_reverse = center + 3.0f * tolerance;
+
+    float pitch = d->imu.balance_pitch + d->anti_loop_rate.value * ANTI_LOOP_RATE_LOOKAHEAD;
+
+    float mult;
+    if (pitch <= fade_start) {
+        mult = 1.0f;
+    } else if (pitch <= fade_zero) {
+        mult = 1.0f - (pitch - fade_start) / (fade_zero - fade_start);
+    } else if (pitch <= fade_reverse) {
+        mult = -(pitch - fade_zero) / (fade_reverse - fade_zero);
+    } else {
+        mult = -1.0f;
+    }
+
+    return clampf(mult, -1.0f, 1.0f);
+}
+
+// Switches wheelie_enabled via the wheelie button while stationary: double-click
+// selects Balance, triple-click selects Anti-loop, press-and-hold for
+// MODE_SWITCH_HOLD_TIME switches back to Off (with a confirmation sound each time,
+// via haptic_feedback_play_mode_switch()). Only active with WHEELIE_BTN_DOWN/HOLD
+// (button wired) while nearly stopped and riding normally, so it never competes with
+// the button's normal wheelie entry/exit behavior: HOLD-mode entry already requires
+// d->motor.abs_erpm > 100, and DOWN-mode exit only acts once a wheelie is already in
+// progress (STATE_RUNNING), neither of which can be true here.
+static void cruise_button_update(Data *d) {
+    const IoButton *btn = &d->cruise_btn;
+    d->cruise_btn_toggle = false;
+
+    if (btn->pressed && !btn->prev) {
+        timer_refresh(&d->time, &d->cruise_btn_timer);
+        d->cruise_btn_hold_fired = false;
+    } else if (btn->pressed) {
+        if (timer_older(&d->time, d->cruise_btn_timer, CRUISE_HOLD_TIME)) {
+            d->cruise_btn_hold_fired = true;
+        }
+    } else if (btn->prev && !d->cruise_btn_hold_fired) {
+        d->cruise_btn_toggle = true;
+    }
+
+    bool horn = d->float_conf.cruise_enabled && btn->pressed && d->cruise_btn_hold_fired &&
+        d->float_conf.haptic.horn_strength > 0.0f &&
+        (d->state.state == STATE_THROTTLE || d->state.state == STATE_CRUISE);
+    if (horn != d->cruise_horn_on) {
+        haptic_feedback_horn(&d->haptic_feedback, horn);
+        d->cruise_horn_on = horn;
+    }
+}
+
+static void mode_switch_update(Data *d) {
+    bool eligible = d->float_conf.wheelie_button_mode != WHEELIE_BTN_NONE &&
+        d->motor.abs_erpm < 100 && d->state.state == STATE_THROTTLE;
+
+    if (!eligible) {
+        d->mode_switch_click_count = 0;
+        d->mode_switch_hold_fired = false;
+        return;
+    }
+
+    if (d->wheelie_btn.pressed && !d->wheelie_btn.prev) {
+        // Rising edge: count this click and (re)start the click/hold timer
+        d->mode_switch_click_count++;
+        d->mode_switch_hold_fired = false;
+        timer_refresh(&d->time, &d->mode_switch_timer);
+    } else if (
+        d->wheelie_btn.pressed && d->mode_switch_click_count > 0 && !d->mode_switch_hold_fired &&
+        d->float_conf.wheelie_enabled != WHEELIE_MODE_OFF &&
+        timer_older(&d->time, d->mode_switch_timer, MODE_SWITCH_HOLD_TIME)
+    ) {
+        // Held long enough: back to Off. Discard the click count so this press's
+        // eventual release can't also be mistaken for finishing a click burst.
+        d->float_conf.wheelie_enabled = WHEELIE_MODE_OFF;
+        d->mode_switch_hold_fired = true;
+        d->mode_switch_click_count = 0;
+        haptic_feedback_play_mode_switch(&d->haptic_feedback, &d->time, 0, true);
+    } else if (
+        !d->wheelie_btn.pressed && d->mode_switch_click_count > 0 &&
+        timer_older(&d->time, d->mode_switch_timer, MODE_SWITCH_CLICK_WINDOW)
+    ) {
+        // Burst finished: act on double/triple clicks, ignore any other count
+        if (d->mode_switch_click_count == 2) {
+            d->float_conf.wheelie_enabled = WHEELIE_MODE_BALANCE;
+            haptic_feedback_play_mode_switch(&d->haptic_feedback, &d->time, 2, false);
+        } else if (d->mode_switch_click_count == 3) {
+            d->float_conf.wheelie_enabled = WHEELIE_MODE_ANTI_LOOP;
+            haptic_feedback_play_mode_switch(&d->haptic_feedback, &d->time, 3, false);
+        }
+        d->mode_switch_click_count = 0;
+    }
 }
 
 static void imu_ref_callback(float *acc, float *gyro, float *mag, float dt) {
@@ -906,6 +1046,10 @@ static void refloat_thd(void *arg) {
 
         io_buttons_update(&d->wheelie_btn, &d->cruise_btn, &d->float_conf);
 
+        cruise_button_update(d);
+        mode_switch_update(d);
+        haptic_feedback_mode_switch_update(&d->haptic_feedback, &d->time);
+
         // throttle_val is only computed in STATE_THROTTLE; don't leave a stale value elsewhere
         if (d->state.state != STATE_THROTTLE) {
             d->throttle_val = 0.0f;
@@ -970,10 +1114,10 @@ static void refloat_thd(void *arg) {
 
             d->enable_upside_down = true;
 
-            // If wheelie mode gets disabled while a wheelie is already in progress,
-            // bail out immediately instead of waiting for a brake/button exit that
-            // may never come.
-            if (!d->float_conf.wheelie_enabled) {
+            // If Balance mode gets switched away from while a wheelie is already in
+            // progress, bail out immediately instead of waiting for a brake/button
+            // exit that may never come.
+            if (d->float_conf.wheelie_enabled != WHEELIE_MODE_BALANCE) {
                 state_throttle(&d->state);
                 d->throttle_current = d->balance_current.value;
                 d->wheelie_entry_armed = false;
@@ -1215,8 +1359,8 @@ static void refloat_thd(void *arg) {
 
             // alert if cells are out of balance or bms connection failed
             if (bms_is_fault(&d->bms, BMSF_CONNECTION) ||
-                (bms_is_fault(&d->bms, BMSF_CELL_BALANCE) && time_elapsed(&d->time, disengage, 5)
-                )) {
+                (bms_is_fault(&d->bms, BMSF_CELL_BALANCE) &&
+                 time_elapsed(&d->time, disengage, 5))) {
                 if (timer_older(&d->time, d->alert_timer, 15)) {
                     timer_refresh(&d->time, &d->alert_timer);
                     beep_alert(d, 4, false);
@@ -1293,6 +1437,13 @@ static void refloat_thd(void *arg) {
             // Normal two-wheel riding: ADC1 = throttle, ADC2 = brake
             // ADC filtering and mapping is done before the switch.
 
+            // Anti-loop multiplier: computed every tick (not just while accelerating) so
+            // d->anti_loop_mult_value is always fresh for the UI (realtime data), which
+            // uses it to show the setpoint indicator while the limiter is engaging.
+            // Reset to 1.0 (no effect) whenever anti-loop mode isn't selected.
+            d->anti_loop_mult_value =
+                d->float_conf.wheelie_enabled == WHEELIE_MODE_ANTI_LOOP ? anti_loop_mult(d) : 1.0f;
+
             float deadband = d->float_conf.throttle_current_deadband;
             float brake_current_max =
                 (d->float_conf.throttle_brake_percent / 100.0f) * d->motor.current_min;
@@ -1321,6 +1472,20 @@ static void refloat_thd(void *arg) {
                     float fade = fmaxf(d->float_conf.throttle_speed_fade, 0.1f);
                     current *= clampf((limit - fabsf(d->motor.speed)) / fade, 0.0f, 1.0f);
                 }
+
+                // Anti-loop: fade (and past the fade band, reverse) the throttle current
+                // as pitch approaches the wheelie angle, so the board can't be
+                // accelerated into looping over backward. See anti_loop_mult().
+                current *= d->anti_loop_mult_value;
+            }
+
+            // Anti-loop pull-down, like the stand-alone wheelie limiter: independent of the
+            // throttle so it still works if the rider lets off. Limited by the configured
+            // brake current (throttle_brake_percent of the max brake current). The brake
+            // lever keeps priority.
+            if (!brake_active && d->anti_loop_mult_value < 0.0f) {
+                current = d->anti_loop_mult_value *
+                    (d->float_conf.throttle_brake_percent / 100.0f) * fabsf(d->motor.current_min);
             }
 
             // set current request. Ignore current below deadband
@@ -1353,29 +1518,33 @@ static void refloat_thd(void *arg) {
             // regardless of current pitch. None and Down use pitch-based auto-entry.
             // Brake active always blocks entry. Requiring the wheel to already be rolling
             // prevents an accidental button press while stationary from engaging a wheelie.
-            if (d->float_conf.wheelie_enabled && d->footpad.adc2_mapped == 0.0f &&
-                d->wheelie_entry_armed && d->float_conf.wheelie_button_mode == WHEELIE_BTN_HOLD &&
-                d->wheelie_btn.pressed && !d->wheelie_btn.prev && d->motor.abs_erpm > 100) {
+            if (d->float_conf.wheelie_enabled == WHEELIE_MODE_BALANCE &&
+                d->footpad.adc2_mapped == 0.0f && d->wheelie_entry_armed &&
+                d->float_conf.wheelie_button_mode == WHEELIE_BTN_HOLD && d->wheelie_btn.pressed &&
+                !d->wheelie_btn.prev && d->motor.abs_erpm > 100) {
                 engage(d);
                 d->setpoint_target = d->float_conf.wheelie_target_pitch;
                 d->balance_current.value = d->throttle_current;
                 // Always ramp (rate 0 is treated as an uncapped/instant rate below), so the
                 // pitch-lead clamp in STATE_RUNNING applies uniformly regardless of rate.
                 d->wheelie_entering = true;
-            } else if (d->float_conf.wheelie_enabled && d->footpad.adc2_mapped == 0.0f &&
-                       d->wheelie_entry_armed &&
-                       (d->float_conf.wheelie_button_mode == WHEELIE_BTN_NONE ||
-                        d->float_conf.wheelie_button_mode == WHEELIE_BTN_DOWN) &&
-                       d->imu.balance_pitch >= (d->float_conf.wheelie_target_pitch -
-                                                d->float_conf.startup_pitch_tolerance)) {
+            } else if (
+                d->float_conf.wheelie_enabled == WHEELIE_MODE_BALANCE &&
+                d->footpad.adc2_mapped == 0.0f && d->wheelie_entry_armed &&
+                (d->float_conf.wheelie_button_mode == WHEELIE_BTN_NONE ||
+                 d->float_conf.wheelie_button_mode == WHEELIE_BTN_DOWN) &&
+                d->imu.balance_pitch >=
+                    (d->float_conf.wheelie_target_pitch - d->float_conf.startup_pitch_tolerance)
+            ) {
                 engage(d);
                 d->setpoint_target = d->float_conf.wheelie_target_pitch;
                 d->balance_current.value = d->throttle_current;
             }
 
-            // Cruise control entry: rising edge of cruise button, only while rolling
-            if (d->float_conf.cruise_enabled && d->cruise_btn.pressed && !d->cruise_btn.prev &&
-                d->motor.abs_erpm > 100) {
+            // Cruise control entry: short press (toggle on release) of cruise button, only
+            // while rolling and not while Anti-loop is fading/reversing the throttle
+            if (d->float_conf.cruise_enabled && d->cruise_btn_toggle && d->motor.abs_erpm > 100 &&
+                d->anti_loop_mult_value == 1.0f) {
                 d->cruise_target_speed = d->motor.speed;
                 float limit = d->float_conf.throttle_speed_limit;
                 if (limit > 0.0f) {
@@ -1395,8 +1564,8 @@ static void refloat_thd(void *arg) {
                 break;
             }
 
-            // Exit cruise on rising edge of cruise button
-            if (d->cruise_btn.pressed && !d->cruise_btn.prev) {
+            // Exit cruise on short press of cruise button
+            if (d->cruise_btn_toggle) {
                 state_throttle(&d->state);
                 d->throttle_current = 0;
                 break;
@@ -1608,6 +1777,9 @@ static void data_init(Data *d) {
     state_init(&d->state);
     footpad_sensor_init(&d->footpad);
     haptic_feedback_init(&d->haptic_feedback);
+    d->cruise_btn_hold_fired = false;
+    d->cruise_btn_toggle = false;
+    d->cruise_horn_on = false;
     alert_tracker_init(&d->alert_tracker);
     reverse_stop_init(&d->reverse_stop);
 
@@ -1642,6 +1814,7 @@ static void data_init(Data *d) {
     );
 
     ema_init(&d->balance_current);
+    ema_init(&d->anti_loop_rate);
 
     d->odometer = VESC_IF->mc_get_odometer();
 
@@ -2038,6 +2211,46 @@ static void cmd_runtime_tune(Data *d, unsigned char *cfg, int len) {
         d->float_conf.torque_tilt.filter.on_speed_time_constant = (float) max(1, cfg[23]) / 100.0f;
         d->float_conf.torque_tilt.filter.off_speed_time_constant = (float) max(1, cfg[24]) / 100.0f;
         d->float_conf.turn_tilt.filter.time_constant = (float) max(1, cfg[25]) / 100.0f;
+    }
+    if (len >= 94) {
+        // Full resolution values, override the coarse ones above. Encoded like in settings.xml
+        // (integers as uint16) and clamped to its limits.
+        RefloatConfig *c = &d->float_conf;
+        int32_t i = 26;
+        c->kp = clampf(buffer_get_float16(cfg, 10, &i), 0, 60);
+        c->kp2 = clampf(buffer_get_float16(cfg, 100, &i), 0, 3);
+        c->ki = clampf(buffer_get_float16(cfg, 100000, &i), 0, 0.3f);
+        c->ki_limit = clampf(buffer_get_float16(cfg, 10, &i), 0, 500);
+        c->mahony_kp = clampf(buffer_get_float16(cfg, 10000, &i), 0.2f, 3);
+        c->mahony_kp_roll = clampf(buffer_get_float16(cfg, 10000, &i), 0, 3);
+        c->kp_brake = clampf(buffer_get_float16(cfg, 100, &i), 0.2f, 3);
+        c->kp2_brake = clampf(buffer_get_float16(cfg, 100, &i), 0, 3);
+        c->torquetilt_strength = clampf(buffer_get_float16(cfg, 1000, &i), 0, 1);
+        c->torquetilt_strength_regen = clampf(buffer_get_float16(cfg, 1000, &i), 0, 1);
+        c->torquetilt_start_current = clampf(buffer_get_float16(cfg, 100, &i), 0, 100);
+        c->torquetilt_angle_limit = clampf(buffer_get_float16(cfg, 100, &i), 0, 30);
+        c->torque_tilt.filter.on_speed_limit = clampf(buffer_get_float16(cfg, 100, &i), 0, 100);
+        c->torque_tilt.filter.off_speed_limit = clampf(buffer_get_float16(cfg, 100, &i), 0, 100);
+        c->turntilt_strength = clampf(buffer_get_float16(cfg, 100, &i), -30, 30);
+        c->turntilt_angle_limit = clampf(buffer_get_float16(cfg, 100, &i), 0, 30);
+        c->turntilt_start_erpm = clampf(buffer_get_uint16(cfg, &i), 100, 10000);
+        c->turntilt_erpm_boost = clampf(buffer_get_uint16(cfg, &i), 0, 10000);
+        c->turntilt_erpm_boost_end = clampf(buffer_get_uint16(cfg, &i), 100, 50000);
+        c->turntilt_yaw_aggregate = clampf(buffer_get_uint16(cfg, &i), 50, 180);
+        c->turntilt_start_angle = clampf(buffer_get_float16(cfg, 100, &i), 0, 45);
+        c->atr_strength_up = clampf(buffer_get_float16(cfg, 1000, &i), 0, 3.5f);
+        c->atr_strength_down = clampf(buffer_get_float16(cfg, 1000, &i), 0, 3.5f);
+        c->atr_threshold_up = clampf(buffer_get_float16(cfg, 100, &i), 0, 5);
+        c->atr_threshold_down = clampf(buffer_get_float16(cfg, 100, &i), 0, 5);
+        c->atr_speed_boost = clampf(buffer_get_float16(cfg, 10000, &i), -1, 1);
+        c->atr_angle_limit = clampf(buffer_get_float16(cfg, 100, &i), 0, 30);
+        c->atr.filter.on_speed_limit = clampf(buffer_get_float16(cfg, 100, &i), 0, 100);
+        c->atr.filter.off_speed_limit = clampf(buffer_get_float16(cfg, 100, &i), 0, 100);
+        c->atr.transition_boost = clampf(buffer_get_float16(cfg, 1000, &i), 1, 4);
+        c->atr_amps_accel_ratio = clampf(buffer_get_float16(cfg, 100, &i), 5, 30);
+        c->atr_amps_decel_ratio = clampf(buffer_get_float16(cfg, 100, &i), 4, 30);
+        c->braketilt_strength = clampf(buffer_get_float16(cfg, 100, &i), 0, 20);
+        c->braketilt_lingering = clampf(buffer_get_float16(cfg, 1000, &i), 1, 5);
     }
 
     reconfigure(d);
@@ -2862,6 +3075,7 @@ static void on_command_received(unsigned char *buffer, unsigned int len) {
     }
     case COMMAND_CFG_RESTORE: {
         read_cfg_from_eeprom(d);
+        configure(d);
         return;
     }
     case COMMAND_TUNE_DEFAULTS: {
