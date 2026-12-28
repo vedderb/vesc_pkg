@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="272" viewBox="0 0 560 272" font-family="Roboto, Arial, sans-serif">
+<rect width="560" height="272" rx="8" fill="#26282c"/>
+<path d="M 130 132 A 28 28 0 0 1 130 188 Z" fill="#d9544f" stroke="none" stroke-width="2" opacity="0.4"/>
+<path d="M 130 132 A 28 28 0 0 0 130 188 Z" fill="#4d7fd0" stroke="none" stroke-width="2" opacity="0.4"/>
+<polyline points="80,160 232.8,160" fill="none" stroke="#e5605a" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="240,160 231,156.2 231,163.8" fill="#e5605a"/>
+<text x="246" y="165" fill="#e5605a" font-size="16" font-weight="bold" font-style="italic">d</text>
+<polyline points="130,194 130,32.2" fill="none" stroke="#7fc87f" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="130,25 126.2,34 133.8,34" fill="#7fc87f"/>
+<text x="137" y="35" fill="#7fc87f" font-size="16" font-weight="bold" font-style="italic">q</text>
+<polyline points="130,160 229.2,196.1" fill="none" stroke="#e5605a" stroke-width="1.5" stroke-linejoin="round" stroke-dasharray="5 3"/>
+<polygon points="235.2,198.3 228.9,192.4 226.6,198.7" fill="#e5605a"/>
+<text x="231.2" y="215.3" text-anchor="middle" fill="#e5605a" font-size="12">observer d</text>
+<polyline points="130,160 174.3,38.2" fill="none" stroke="#7fc87f" stroke-width="1.5" stroke-linejoin="round" stroke-dasharray="5 3"/>
+<polygon points="176.5,32.2 170.6,38.6 176.9,40.9" fill="#7fc87f"/>
+<text x="182.5" y="42.2" fill="#7fc87f" font-size="12">observer q</text>
+<polyline points="130,160 163.9,66.8" fill="none" stroke="#e0943d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="166.9,58.5 158.8,67.3 167.5,70.4" fill="#e0943d"/>
+<text x="178.9" y="74.5" text-anchor="middle" fill="#e0943d" font-size="16" font-weight="bold" font-style="italic">i</text>
+<polyline points="166.9,58.5 166.9,160" fill="none" stroke="#e0943d" stroke-width="1.2" stroke-linejoin="round" stroke-dasharray="4 3"/>
+<polyline points="130,163 160.5,163" fill="none" stroke="#e0943d" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="166.9,163 158.9,159.6 158.9,166.4" fill="#e0943d"/>
+<text x="148.5" y="181" text-anchor="middle" fill="#e0943d" font-size="13" font-weight="bold">+id</text>
+<polyline points="130,98 130.9,98 131.8,98 132.7,98.1 133.6,98.1 134.5,98.2 135.4,98.2 136.3,98.3 137.2,98.4 138.1,98.5 139,98.7 139.9,98.8 140.8,98.9 141.7,99.1 142.5,99.3 143.4,99.5 144.3,99.7 145.2,99.9 146,100.1 146.9,100.4 147.8,100.6 148.6,100.9 149.5,101.1 150.4,101.4 151.2,101.7" fill="none" stroke="#e4e4e4" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="121" y="98" text-anchor="end" fill="#e4e4e4" font-size="12">error</text>
+<text x="130" y="240" text-anchor="middle" fill="#e4e4e4" font-size="13" font-weight="bold">Below zero: the observer lags</text>
+<text x="130" y="258" text-anchor="middle" fill="#a8adb5" font-size="12">L too large: some positive id</text>
+<path d="M 410 132 A 28 28 0 0 1 410 188 Z" fill="#d9544f" stroke="none" stroke-width="2" opacity="0.4"/>
+<path d="M 410 132 A 28 28 0 0 0 410 188 Z" fill="#4d7fd0" stroke="none" stroke-width="2" opacity="0.4"/>
+<polyline points="360,160 512.8,160" fill="none" stroke="#e5605a" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="520,160 511,156.2 511,163.8" fill="#e5605a"/>
+<text x="526" y="165" fill="#e5605a" font-size="16" font-weight="bold" font-style="italic">d</text>
+<polyline points="410,194 410,32.2" fill="none" stroke="#7fc87f" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="410,25 406.2,34 413.8,34" fill="#7fc87f"/>
+<text x="417" y="35" fill="#7fc87f" font-size="16" font-weight="bold" font-style="italic">q</text>
+<polyline points="410,160 509.2,123.9" fill="none" stroke="#e5605a" stroke-width="1.5" stroke-linejoin="round" stroke-dasharray="5 3"/>
+<polygon points="515.2,121.7 506.6,121.3 508.9,127.6" fill="#e5605a"/>
+<text x="511.2" y="112.7" text-anchor="middle" fill="#e5605a" font-size="12">observer d</text>
+<polyline points="410,160 365.7,38.2" fill="none" stroke="#7fc87f" stroke-width="1.5" stroke-linejoin="round" stroke-dasharray="5 3"/>
+<polygon points="363.5,32.2 363.1,40.9 369.4,38.6" fill="#7fc87f"/>
+<text x="357.5" y="42.2" text-anchor="end" fill="#7fc87f" font-size="12">observer q</text>
+<polyline points="410,160 376.1,66.8" fill="none" stroke="#e0943d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="373.1,58.5 372.5,70.4 381.2,67.3" fill="#e0943d"/>
+<text x="361.1" y="74.5" text-anchor="middle" fill="#e0943d" font-size="16" font-weight="bold" font-style="italic">i</text>
+<polyline points="373.1,58.5 373.1,160" fill="none" stroke="#e0943d" stroke-width="1.2" stroke-linejoin="round" stroke-dasharray="4 3"/>
+<polyline points="410,163 379.5,163" fill="none" stroke="#e0943d" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="373.1,163 381.1,166.4 381.1,159.6" fill="#e0943d"/>
+<text x="391.5" y="181" text-anchor="middle" fill="#e0943d" font-size="13" font-weight="bold">−id</text>
+<polyline points="410,98 409.1,98 408.2,98 407.3,98.1 406.4,98.1 405.5,98.2 404.6,98.2 403.7,98.3 402.8,98.4 401.9,98.5 401,98.7 400.1,98.8 399.2,98.9 398.3,99.1 397.5,99.3 396.6,99.5 395.7,99.7 394.8,99.9 394,100.1 393.1,100.4 392.2,100.6 391.4,100.9 390.5,101.1 389.6,101.4 388.8,101.7" fill="none" stroke="#e4e4e4" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="419" y="98" fill="#e4e4e4" font-size="12">error</text>
+<text x="410" y="240" text-anchor="middle" fill="#e4e4e4" font-size="13" font-weight="bold">Above zero: the observer leads</text>
+<text x="410" y="258" text-anchor="middle" fill="#a8adb5" font-size="12">L too small: some negative id</text>
+</svg>

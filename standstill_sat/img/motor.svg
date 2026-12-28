@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="340" viewBox="0 0 560 340" font-family="Roboto, Arial, sans-serif">
+<rect width="560" height="340" rx="8" fill="#26282c"/>
+<circle cx="170" cy="170" r="156" fill="#7d8590" stroke="#70757f" stroke-width="1.5"/>
+<circle cx="170" cy="170" r="88" fill="#26282c" stroke="none" stroke-width="1"/>
+<rect x="156" y="42" width="28" height="32" rx="0" fill="#26282c" stroke="none" transform="rotate(0 170 170)"/>
+<rect x="166" y="72" width="8" height="14" rx="0" fill="#26282c" stroke="none" transform="rotate(0 170 170)"/>
+<circle cx="170" cy="66" r="8" fill="#d9a62b" stroke="none" stroke-width="1"/>
+<polyline points="166.5,62.5 173.5,69.5" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="166.5,69.5 173.5,62.5" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="170" cy="51" r="8" fill="#d9a62b" stroke="none" stroke-width="1"/>
+<polyline points="166.5,47.5 173.5,54.5" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="166.5,54.5 173.5,47.5" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="156" y="42" width="28" height="32" rx="0" fill="#26282c" stroke="none" transform="rotate(30 170 170)"/>
+<rect x="166" y="72" width="8" height="14" rx="0" fill="#26282c" stroke="none" transform="rotate(30 170 170)"/>
+<circle cx="222" cy="79.9" r="8" fill="#7fc87f" stroke="none" stroke-width="1"/>
+<circle cx="222" cy="79.9" r="2" fill="#26282c" stroke="none" stroke-width="1"/>
+<circle cx="229.5" cy="66.9" r="8" fill="#7fc87f" stroke="none" stroke-width="1"/>
+<circle cx="229.5" cy="66.9" r="2" fill="#26282c" stroke="none" stroke-width="1"/>
+<rect x="156" y="42" width="28" height="32" rx="0" fill="#26282c" stroke="none" transform="rotate(60 170 170)"/>
+<rect x="166" y="72" width="8" height="14" rx="0" fill="#26282c" stroke="none" transform="rotate(60 170 170)"/>
+<circle cx="260.1" cy="118" r="8" fill="#b08fe8" stroke="none" stroke-width="1"/>
+<polyline points="256.6,114.5 263.6,121.5" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="256.6,121.5 263.6,114.5" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="273.1" cy="110.5" r="8" fill="#b08fe8" stroke="none" stroke-width="1"/>
+<polyline points="269.6,107 276.6,114" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="269.6,114 276.6,107" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="156" y="42" width="28" height="32" rx="0" fill="#26282c" stroke="none" transform="rotate(90 170 170)"/>
+<rect x="166" y="72" width="8" height="14" rx="0" fill="#26282c" stroke="none" transform="rotate(90 170 170)"/>
+<circle cx="274" cy="170" r="8" fill="#d9a62b" stroke="none" stroke-width="1"/>
+<circle cx="274" cy="170" r="2" fill="#26282c" stroke="none" stroke-width="1"/>
+<circle cx="289" cy="170" r="8" fill="#d9a62b" stroke="none" stroke-width="1"/>
+<circle cx="289" cy="170" r="2" fill="#26282c" stroke="none" stroke-width="1"/>
+<rect x="156" y="42" width="28" height="32" rx="0" fill="#26282c" stroke="none" transform="rotate(120 170 170)"/>
+<rect x="166" y="72" width="8" height="14" rx="0" fill="#26282c" stroke="none" transform="rotate(120 170 170)"/>
+<circle cx="260.1" cy="222" r="8" fill="#7fc87f" stroke="none" stroke-width="1"/>
+<polyline points="256.6,218.5 263.6,225.5" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="256.6,225.5 263.6,218.5" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="273.1" cy="229.5" r="8" fill="#7fc87f" stroke="none" stroke-width="1"/>
+<polyline points="269.6,226 276.6,233" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="269.6,233 276.6,226" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="156" y="42" width="28" height="32" rx="0" fill="#26282c" stroke="none" transform="rotate(150 170 170)"/>
+<rect x="166" y="72" width="8" height="14" rx="0" fill="#26282c" stroke="none" transform="rotate(150 170 170)"/>
+<circle cx="222" cy="260.1" r="8" fill="#b08fe8" stroke="none" stroke-width="1"/>
+<circle cx="222" cy="260.1" r="2" fill="#26282c" stroke="none" stroke-width="1"/>
+<circle cx="229.5" cy="273.1" r="8" fill="#b08fe8" stroke="none" stroke-width="1"/>
+<circle cx="229.5" cy="273.1" r="2" fill="#26282c" stroke="none" stroke-width="1"/>
+<rect x="156" y="42" width="28" height="32" rx="0" fill="#26282c" stroke="none" transform="rotate(180 170 170)"/>
+<rect x="166" y="72" width="8" height="14" rx="0" fill="#26282c" stroke="none" transform="rotate(180 170 170)"/>
+<circle cx="170" cy="274" r="8" fill="#d9a62b" stroke="none" stroke-width="1"/>
+<polyline points="166.5,270.5 173.5,277.5" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="166.5,277.5 173.5,270.5" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="170" cy="289" r="8" fill="#d9a62b" stroke="none" stroke-width="1"/>
+<polyline points="166.5,285.5 173.5,292.5" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="166.5,292.5 173.5,285.5" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="156" y="42" width="28" height="32" rx="0" fill="#26282c" stroke="none" transform="rotate(210 170 170)"/>
+<rect x="166" y="72" width="8" height="14" rx="0" fill="#26282c" stroke="none" transform="rotate(210 170 170)"/>
+<circle cx="118" cy="260.1" r="8" fill="#7fc87f" stroke="none" stroke-width="1"/>
+<circle cx="118" cy="260.1" r="2" fill="#26282c" stroke="none" stroke-width="1"/>
+<circle cx="110.5" cy="273.1" r="8" fill="#7fc87f" stroke="none" stroke-width="1"/>
+<circle cx="110.5" cy="273.1" r="2" fill="#26282c" stroke="none" stroke-width="1"/>
+<rect x="156" y="42" width="28" height="32" rx="0" fill="#26282c" stroke="none" transform="rotate(240 170 170)"/>
+<rect x="166" y="72" width="8" height="14" rx="0" fill="#26282c" stroke="none" transform="rotate(240 170 170)"/>
+<circle cx="79.9" cy="222" r="8" fill="#b08fe8" stroke="none" stroke-width="1"/>
+<polyline points="76.4,218.5 83.4,225.5" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="76.4,225.5 83.4,218.5" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="66.9" cy="229.5" r="8" fill="#b08fe8" stroke="none" stroke-width="1"/>
+<polyline points="63.4,226 70.4,233" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="63.4,233 70.4,226" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="156" y="42" width="28" height="32" rx="0" fill="#26282c" stroke="none" transform="rotate(270 170 170)"/>
+<rect x="166" y="72" width="8" height="14" rx="0" fill="#26282c" stroke="none" transform="rotate(270 170 170)"/>
+<circle cx="66" cy="170" r="8" fill="#d9a62b" stroke="none" stroke-width="1"/>
+<circle cx="66" cy="170" r="2" fill="#26282c" stroke="none" stroke-width="1"/>
+<circle cx="51" cy="170" r="8" fill="#d9a62b" stroke="none" stroke-width="1"/>
+<circle cx="51" cy="170" r="2" fill="#26282c" stroke="none" stroke-width="1"/>
+<rect x="156" y="42" width="28" height="32" rx="0" fill="#26282c" stroke="none" transform="rotate(300 170 170)"/>
+<rect x="166" y="72" width="8" height="14" rx="0" fill="#26282c" stroke="none" transform="rotate(300 170 170)"/>
+<circle cx="79.9" cy="118" r="8" fill="#7fc87f" stroke="none" stroke-width="1"/>
+<polyline points="76.4,114.5 83.4,121.5" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="76.4,121.5 83.4,114.5" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="66.9" cy="110.5" r="8" fill="#7fc87f" stroke="none" stroke-width="1"/>
+<polyline points="63.4,107 70.4,114" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="63.4,114 70.4,107" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="156" y="42" width="28" height="32" rx="0" fill="#26282c" stroke="none" transform="rotate(330 170 170)"/>
+<rect x="166" y="72" width="8" height="14" rx="0" fill="#26282c" stroke="none" transform="rotate(330 170 170)"/>
+<circle cx="118" cy="79.9" r="8" fill="#b08fe8" stroke="none" stroke-width="1"/>
+<circle cx="118" cy="79.9" r="2" fill="#26282c" stroke="none" stroke-width="1"/>
+<circle cx="110.5" cy="66.9" r="8" fill="#b08fe8" stroke="none" stroke-width="1"/>
+<circle cx="110.5" cy="66.9" r="2" fill="#26282c" stroke="none" stroke-width="1"/>
+<circle cx="170" cy="170" r="80" fill="#4b5059" stroke="#70757f" stroke-width="1"/>
+<path d="M 217 102.8 A 82 82 0 0 0 123 102.8 L 129.8 112.7 A 70 70 0 0 1 210.2 112.7 Z" fill="#d9544f" stroke="#26282c" stroke-width="1"/>
+<text x="182" y="119" text-anchor="middle" fill="#d9544f" font-size="14" font-weight="bold">N</text>
+<path d="M 102.8 123 A 82 82 0 0 0 102.8 217 L 112.7 210.2 A 70 70 0 0 1 112.7 129.8 Z" fill="#4d7fd0" stroke="#26282c" stroke-width="1"/>
+<text x="114" y="175" text-anchor="middle" fill="#7ba6ee" font-size="14" font-weight="bold">S</text>
+<path d="M 123 237.2 A 82 82 0 0 0 217 237.2 L 210.2 227.3 A 70 70 0 0 1 129.8 227.3 Z" fill="#d9544f" stroke="#26282c" stroke-width="1"/>
+<text x="170" y="231" text-anchor="middle" fill="#d9544f" font-size="14" font-weight="bold">N</text>
+<path d="M 237.2 217 A 82 82 0 0 0 237.2 123 L 227.3 129.8 A 70 70 0 0 1 227.3 210.2 Z" fill="#4d7fd0" stroke="#26282c" stroke-width="1"/>
+<text x="226" y="175" text-anchor="middle" fill="#7ba6ee" font-size="14" font-weight="bold">S</text>
+<circle cx="170" cy="170" r="15" fill="#70757f" stroke="none" stroke-width="1"/>
+<polyline points="170,134 168.8,134 167.6,134.1 166.5,134.2 165.3,134.3 164.1,134.5 163,134.7 161.8,134.9 160.7,135.2 159.5,135.6 158.4,135.9 157.3,136.3 156.2,136.7 155.1,137.2 154.1,137.7 153,138.3 152,138.8 151,139.4 150,140.1 149,140.7 148.1,141.4 147.2,142.2 146.3,142.9 145.4,143.7 144.5,144.5" fill="none" stroke="#e4e4e4" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="149" y="130" text-anchor="middle" fill="#e4e4e4" font-size="11" font-weight="bold">90° el.</text>
+<polyline points="170,170 170,36.8" fill="none" stroke="#e5605a" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="170,28 165.4,39 174.6,39" fill="#e5605a"/>
+<text x="179" y="36" fill="#ffffff" font-size="16" font-weight="bold" font-style="italic">d</text>
+<polyline points="170,170 75.8,75.8" fill="none" stroke="#7fc87f" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="69.6,69.6 74.1,80.6 80.6,74.1" fill="#7fc87f"/>
+<text x="65.6" y="63.6" text-anchor="middle" fill="#ffffff" font-size="16" font-weight="bold" font-style="italic">q</text>
+<circle cx="360" cy="40" r="8" fill="#d9a62b" stroke="none" stroke-width="1"/>
+<text x="376" y="45" fill="#e4e4e4" font-size="13">phase A</text>
+<circle cx="360" cy="64" r="8" fill="#7fc87f" stroke="none" stroke-width="1"/>
+<text x="376" y="69" fill="#e4e4e4" font-size="13">phase B</text>
+<circle cx="360" cy="88" r="8" fill="#b08fe8" stroke="none" stroke-width="1"/>
+<text x="376" y="93" fill="#e4e4e4" font-size="13">phase C</text>
+<circle cx="450" cy="40" r="8" fill="#70757f" stroke="none" stroke-width="1"/>
+<circle cx="450" cy="40" r="2" fill="#26282c" stroke="none" stroke-width="1"/>
+<text x="464" y="45" fill="#e4e4e4" font-size="12">out of the page</text>
+<circle cx="450" cy="64" r="8" fill="#70757f" stroke="none" stroke-width="1"/>
+<polyline points="446.5,60.5 453.5,67.5" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="446.5,67.5 453.5,60.5" fill="none" stroke="#26282c" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="464" y="69" fill="#e4e4e4" font-size="12">into the page</text>
+<text x="352" y="136" fill="#e5605a" font-size="13" font-weight="bold">d axis: along the north pole</text>
+<text x="352" y="156" fill="#7fc87f" font-size="13" font-weight="bold">q axis: 90 electrical degrees</text>
+<text x="352" y="173" fill="#7fc87f" font-size="13" font-weight="bold">ahead of it</text>
+<polyline points="346,211 254,184" fill="none" stroke="#a8adb5" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="254" cy="184" r="2" fill="#e4e4e4" stroke="none" stroke-width="1"/>
+<text x="352" y="215" fill="#e4e4e4" font-size="13">Air gap</text>
+<polyline points="346,246 208,208" fill="none" stroke="#a8adb5" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="208" cy="208" r="2" fill="#e4e4e4" stroke="none" stroke-width="1"/>
+<text x="352" y="250" fill="#e4e4e4" font-size="13">Rotor: iron with magnets,</text>
+<polyline points="346,296 275,262" fill="none" stroke="#a8adb5" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="275" cy="262" r="2" fill="#e4e4e4" stroke="none" stroke-width="1"/>
+<text x="352" y="300" fill="#e4e4e4" font-size="13">Stator: iron with teeth and</text>
+<text x="352" y="267" fill="#a8adb5" font-size="13">here 2 pole pairs</text>
+<text x="352" y="317" fill="#a8adb5" font-size="13">the windings in the slots</text>
+</svg>

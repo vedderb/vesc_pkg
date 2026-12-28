@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="240" viewBox="0 0 560 240" font-family="Roboto, Arial, sans-serif">
+<rect width="560" height="240" rx="8" fill="#26282c"/>
+<path d="M 58 86 A 7 24 0 0 1 58 134" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<path d="M 67 86 A 7 24 0 0 1 67 134" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<path d="M 76 86 A 7 24 0 0 1 76 134" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<path d="M 85 86 A 7 24 0 0 1 85 134" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<path d="M 94 86 A 7 24 0 0 1 94 134" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<path d="M 103 86 A 7 24 0 0 1 103 134" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<path d="M 112 86 A 7 24 0 0 1 112 134" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<ellipse cx="85" cy="83" rx="46" ry="14" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="80,69 89,72.8 89,65.2" fill="#81d4fa"/>
+<ellipse cx="85" cy="137" rx="46" ry="14" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="80,151 89,154.8 89,147.2" fill="#81d4fa"/>
+<ellipse cx="85" cy="78.5" rx="62" ry="25" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="80,53.5 89,57.3 89,49.7" fill="#81d4fa"/>
+<ellipse cx="85" cy="141.5" rx="62" ry="25" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="80,166.5 89,170.3 89,162.7" fill="#81d4fa"/>
+<path d="M 58 86 A 7 24 0 0 0 58 134" fill="none" stroke="#c87941" stroke-width="3"/>
+<path d="M 67 86 A 7 24 0 0 0 67 134" fill="none" stroke="#c87941" stroke-width="3"/>
+<path d="M 76 86 A 7 24 0 0 0 76 134" fill="none" stroke="#c87941" stroke-width="3"/>
+<path d="M 85 86 A 7 24 0 0 0 85 134" fill="none" stroke="#c87941" stroke-width="3"/>
+<path d="M 94 86 A 7 24 0 0 0 94 134" fill="none" stroke="#c87941" stroke-width="3"/>
+<path d="M 103 86 A 7 24 0 0 0 103 134" fill="none" stroke="#c87941" stroke-width="3"/>
+<path d="M 112 86 A 7 24 0 0 0 112 134" fill="none" stroke="#c87941" stroke-width="3"/>
+<text x="85" y="226" text-anchor="middle" fill="#e4e4e4" font-size="13" font-weight="bold">In air: little flux</text>
+<path d="M 225 25 H 465 V 104 H 431 V 59 H 259 V 161 H 431 V 118 H 465 V 195 H 225 Z" fill="#7d8590" stroke="none" stroke-width="2"/>
+<rect x="231" y="31" width="228" height="158" rx="8" fill="none" stroke="#81d4fa" stroke-width="1.6"/>
+<polygon points="350,31 342,27.6 342,34.4" fill="#81d4fa"/>
+<polygon points="340,189 348,192.4 348,185.6" fill="#81d4fa"/>
+<rect x="238" y="38" width="214" height="144" rx="8" fill="none" stroke="#81d4fa" stroke-width="1.6"/>
+<polygon points="350,38 342,34.6 342,41.4" fill="#81d4fa"/>
+<polygon points="340,182 348,185.4 348,178.6" fill="#81d4fa"/>
+<rect x="245" y="45" width="200" height="130" rx="8" fill="none" stroke="#81d4fa" stroke-width="1.6"/>
+<polygon points="350,45 342,41.6 342,48.4" fill="#81d4fa"/>
+<polygon points="340,175 348,178.4 348,171.6" fill="#81d4fa"/>
+<rect x="252" y="52" width="186" height="116" rx="8" fill="none" stroke="#81d4fa" stroke-width="1.6"/>
+<polygon points="350,52 342,48.6 342,55.4" fill="#81d4fa"/>
+<polygon points="340,168 348,171.4 348,164.6" fill="#81d4fa"/>
+<polyline points="220,67 264,67" fill="none" stroke="#c87941" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="220,79 264,79" fill="none" stroke="#c87941" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="220,91 264,91" fill="none" stroke="#c87941" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="220,103 264,103" fill="none" stroke="#c87941" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="220,115 264,115" fill="none" stroke="#c87941" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="220,127 264,127" fill="none" stroke="#c87941" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="220,139 264,139" fill="none" stroke="#c87941" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="220,151 264,151" fill="none" stroke="#c87941" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="211" y="113" text-anchor="end" fill="#c87941" font-size="13" font-weight="bold">coil</text>
+<text x="345" y="113" text-anchor="middle" fill="#e4e4e4" font-size="13" font-weight="bold">iron</text>
+<text x="473" y="106" fill="#e4e4e4" font-size="12" font-weight="bold">air gap</text>
+<text x="473" y="121" fill="#a8adb5" font-size="12">in a motor,</text>
+<text x="473" y="135" fill="#a8adb5" font-size="12">stator to rotor</text>
+<text x="345" y="226" text-anchor="middle" fill="#e4e4e4" font-size="13" font-weight="bold">On iron: far more flux, guided across the gap</text>
+</svg>

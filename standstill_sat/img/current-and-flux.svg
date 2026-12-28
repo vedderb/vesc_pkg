@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="300" viewBox="0 0 560 300" font-family="Roboto, Arial, sans-serif">
+<rect width="560" height="300" rx="8" fill="#26282c"/>
+<path d="M 190 218 A 32 32 0 0 1 190 282 Z" fill="#d9544f" stroke="none" stroke-width="2" opacity="0.45"/>
+<path d="M 190 218 A 32 32 0 0 0 190 282 Z" fill="#4d7fd0" stroke="none" stroke-width="2" opacity="0.45"/>
+<polyline points="60,250 472.8,250" fill="none" stroke="#e5605a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="480,250 471,246.2 471,253.8" fill="#e5605a"/>
+<text x="488" y="255" fill="#e5605a" font-size="17" font-weight="bold" font-style="italic">d</text>
+<polyline points="190,284 190,27.2" fill="none" stroke="#7fc87f" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="190,20 186.2,29 193.8,29" fill="#7fc87f"/>
+<text x="199" y="30" fill="#7fc87f" font-size="17" font-weight="bold" font-style="italic">q</text>
+<polyline points="118,100 118,250" fill="none" stroke="#e0943d" stroke-width="1.2" stroke-linejoin="round" stroke-dasharray="4 3"/>
+<polyline points="118,100 190,100" fill="none" stroke="#e0943d" stroke-width="1.2" stroke-linejoin="round" stroke-dasharray="4 3"/>
+<text x="197" y="105" fill="#e0943d" font-size="13">iq</text>
+<text x="118" y="269" text-anchor="middle" fill="#e0943d" font-size="13">id &lt; 0</text>
+<polyline points="190,250 122.2,108.7" fill="none" stroke="#e0943d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="118,100 118.6,113 127.7,108.6" fill="#e0943d"/>
+<text x="108" y="94" text-anchor="middle" fill="#e0943d" font-size="19" font-weight="bold" font-style="italic">i</text>
+<polyline points="190,192 188.9,192 187.8,192 186.8,192.1 185.7,192.2 184.6,192.3 183.5,192.4 182.5,192.5 181.4,192.6 180.3,192.8 179.2,193 178.2,193.2 177.1,193.4 176.1,193.7 175,194 174,194.3 173,194.6 171.9,194.9 170.9,195.2 169.9,195.6 168.9,196 167.9,196.4 166.9,196.8 165.9,197.3 164.9,197.7" fill="none" stroke="#e0943d" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="173" y="184" text-anchor="middle" fill="#e0943d" font-size="12">angle</text>
+<polyline points="190,145 350,145" fill="none" stroke="#81d4fa" stroke-width="1.2" stroke-linejoin="round" stroke-dasharray="4 3"/>
+<text x="183" y="150" text-anchor="end" fill="#81d4fa" font-size="13">ψq</text>
+<polyline points="190,250 387.2,250" fill="none" stroke="#81d4fa" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="396,250 385,245.4 385,254.6" fill="#81d4fa"/>
+<text x="280" y="270" text-anchor="middle" fill="#81d4fa" font-size="13" font-weight="bold">λ, the magnets</text>
+<polyline points="396,241 359.2,241" fill="none" stroke="#b08fe8" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="352,241 361,244.8 361,237.2" fill="#b08fe8"/>
+<text x="376" y="233" text-anchor="middle" fill="#b08fe8" font-size="12">Ld · id</text>
+<polyline points="350,250 350,152.2" fill="none" stroke="#b08fe8" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="350,145 346.2,154 353.8,154" fill="#b08fe8"/>
+<text x="358" y="190" fill="#b08fe8" font-size="12">Lq · iq</text>
+<text x="350" y="270" text-anchor="middle" fill="#81d4fa" font-size="13">ψd</text>
+<polyline points="190,250 342,150.3" fill="none" stroke="#81d4fa" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="350,145 337.2,147.4 342.7,155.8" fill="#81d4fa"/>
+<text x="358" y="140" fill="#81d4fa" font-size="19" font-weight="bold" font-style="italic">ψ</text>
+<rect x="380" y="22" width="166" height="118" rx="6" fill="#34373d" stroke="#70757f"/>
+<text x="392" y="43" fill="#e4e4e4" font-size="13" font-weight="bold">Without saturation</text>
+<text x="392" y="64" fill="#81d4fa" font-size="13">ψd = λ + Ld · id</text>
+<text x="392" y="83" fill="#81d4fa" font-size="13">ψq = Lq · iq</text>
+<text x="392" y="109" fill="#e4e4e4" font-size="13" font-weight="bold">Torque</text>
+<text x="392" y="129" fill="#e4e4e4" font-size="13">1.5 · p · (ψd·iq − ψq·id)</text>
+</svg>

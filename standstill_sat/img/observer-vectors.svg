@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="300" viewBox="0 0 560 300" font-family="Roboto, Arial, sans-serif">
+<rect width="560" height="300" rx="8" fill="#26282c"/>
+<polyline points="26,178 237.8,178" fill="none" stroke="#e5605a" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="245,178 236,174.2 236,181.8" fill="#e5605a"/>
+<text x="251" y="183" fill="#e5605a" font-size="16" font-weight="bold" font-style="italic">d</text>
+<polyline points="40,192 40,25.2" fill="none" stroke="#7fc87f" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="40,18 36.2,27 43.8,27" fill="#7fc87f"/>
+<text x="47" y="28" fill="#7fc87f" font-size="16" font-weight="bold" font-style="italic">q</text>
+<polyline points="40,178 13.5,80.4" fill="none" stroke="#e0943d" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="11.6,73.5 10.3,83.2 17.6,81.2" fill="#e0943d"/>
+<text x="8.6" y="68.5" text-anchor="middle" fill="#e0943d" font-size="15" font-weight="bold" font-style="italic">i</text>
+<polyline points="40,178 191.5,178" fill="none" stroke="#7fc87f" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="201.1,178 189.1,173 189.1,183" fill="#7fc87f"/>
+<polyline points="164.3,42.8 199,170.3" fill="none" stroke="#b08fe8" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="201.1,178 202.5,167.2 194.4,169.5" fill="#b08fe8"/>
+<polyline points="40,178 157.8,49.8" fill="none" stroke="#81d4fa" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="164.3,42.8 152.5,48.2 159.9,55" fill="#81d4fa"/>
+<text x="166.3" y="35.8" text-anchor="middle" fill="#81d4fa" font-size="18" font-weight="bold" font-style="italic">ψ</text>
+<text x="195.5" y="110.4" fill="#b08fe8" font-size="13">− L·i</text>
+<text x="193.1" y="198" text-anchor="end" fill="#7fc87f" font-size="13" font-weight="bold">ψ − L·i</text>
+<text x="135" y="264" text-anchor="middle" fill="#e4e4e4" font-size="12" font-weight="bold">L = 39 µH, ψq / iq, the apparent Lq</text>
+<text x="135" y="282" text-anchor="middle" fill="#a8adb5" font-size="12">ψ − L·i lies on the d axis</text>
+<polyline points="301,178 512.8,178" fill="none" stroke="#e5605a" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="520,178 511,174.2 511,181.8" fill="#e5605a"/>
+<text x="526" y="183" fill="#e5605a" font-size="16" font-weight="bold" font-style="italic">d</text>
+<polyline points="315,192 315,25.2" fill="none" stroke="#7fc87f" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="315,18 311.2,27 318.8,27" fill="#7fc87f"/>
+<text x="322" y="28" fill="#7fc87f" font-size="16" font-weight="bold" font-style="italic">q</text>
+<polyline points="315,178 288.5,80.4" fill="none" stroke="#e0943d" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="286.6,73.5 285.3,83.2 292.6,81.2" fill="#e0943d"/>
+<text x="283.6" y="68.5" text-anchor="middle" fill="#e0943d" font-size="15" font-weight="bold" font-style="italic">i</text>
+<polyline points="407,178 407,179.2 407,180.4 406.9,181.6 406.9,182.8 406.8,184 406.7,185.2 406.6,186.4 406.5,187.5 406.4,188.7 406.2,189.9 406.1,191.1 405.9,192.3 405.7,193.5 405.5,194.6 405.3,195.8 405,197 404.8,198.2 404.5,199.3 404.2,200.5 403.9,201.6 403.6,202.8 403.3,203.9 402.9,205.1 402.6,206.2" fill="none" stroke="#e4e4e4" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="412" y="195" fill="#e4e4e4" font-size="13" font-weight="bold">18°</text>
+<polyline points="315,178 482.4,232" fill="none" stroke="#e5605a" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="491.5,234.9 481.7,226.4 478.6,236" fill="#e5605a"/>
+<polyline points="439.3,42.8 489.4,227.2" fill="none" stroke="#b08fe8" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="491.5,234.9 493,224.2 484.9,226.4" fill="#b08fe8"/>
+<polyline points="315,178 432.8,49.8" fill="none" stroke="#81d4fa" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="439.3,42.8 427.5,48.2 434.9,55" fill="#81d4fa"/>
+<text x="441.3" y="35.8" text-anchor="middle" fill="#81d4fa" font-size="18" font-weight="bold" font-style="italic">ψ</text>
+<text x="474.4" y="138.8" fill="#b08fe8" font-size="13">− L·i</text>
+<text x="498.5" y="239.9" fill="#e5605a" font-size="13" font-weight="bold">ψ − L·i</text>
+<text x="410" y="264" text-anchor="middle" fill="#e4e4e4" font-size="12" font-weight="bold">L = 56 µH, as the firmware uses here</text>
+<text x="410" y="282" text-anchor="middle" fill="#a8adb5" font-size="12">ψ − L·i turns away from it</text>
+</svg>

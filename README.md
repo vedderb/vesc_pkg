@@ -64,6 +64,24 @@ Once the file is imported in your lisp-script you can use it as usual, e.g. in t
 
 VESC Tool does not automatically refresh the packages, it uses the ones that are downloaded and cached from the archive the last time. To update the archive you can use the **Update Archive**-button from the VESC Packages-page in VESC Tool.
 
+## Images in the description
+
+The description is a Markdown file, and the images that it refers to become a part of the package when it is built. Put them in the directory of your package and use their path from the Markdown file:
+
+```md
+![Wiring of the display](assets/wiring.png)
+
+<img src="assets/wiring.png" width="400">
+```
+
+* The second form sets the width. Images are never shown wider than the text.
+* PNG, JPEG, GIF and SVG work everywhere. GIF animations show their first image.
+* Images with a web address are downloaded when the package is built.
+* Images that are wider than 1000 pixels are made smaller, as everybody downloads the images of all packages. SVG is a good choice for drawings, without style sheets, filters, markers and clipping, as Qt does not show those.
+* Images are not written to the device when the package is installed.
+
+This needs a package that is built with VESC Tool 8.00 or later. Earlier versions can install it, but they do not show the images.
+
 ## How to include your package
 
 To include your package in VESC Tool you can make a pull request to this repository. Your pull request should include:

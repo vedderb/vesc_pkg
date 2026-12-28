@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="320" viewBox="0 0 560 320" font-family="Roboto, Arial, sans-serif">
+<rect width="560" height="320" rx="8" fill="#26282c"/>
+<polyline points="46,16 46,246" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="46" y="261" text-anchor="middle" fill="#a8adb5" font-size="11">0</text>
+<polyline points="77.4,16 77.4,246" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="77.4" y="261" text-anchor="middle" fill="#a8adb5" font-size="11">50</text>
+<polyline points="108.9,16 108.9,246" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="108.9" y="261" text-anchor="middle" fill="#a8adb5" font-size="11">100</text>
+<polyline points="140.3,16 140.3,246" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="140.3" y="261" text-anchor="middle" fill="#a8adb5" font-size="11">150</text>
+<polyline points="171.7,16 171.7,246" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="171.7" y="261" text-anchor="middle" fill="#a8adb5" font-size="11">200</text>
+<polyline points="203.1,16 203.1,246" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="203.1" y="261" text-anchor="middle" fill="#a8adb5" font-size="11">250</text>
+<polyline points="234.6,16 234.6,246" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="234.6" y="261" text-anchor="middle" fill="#a8adb5" font-size="11">300</text>
+<polyline points="266,16 266,246" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="266" y="261" text-anchor="middle" fill="#a8adb5" font-size="11">350</text>
+<polyline points="46,246 266,246" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="40" y="250" text-anchor="end" fill="#a8adb5" font-size="11">0</text>
+<polyline points="46,213.1 266,213.1" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="40" y="217.1" text-anchor="end" fill="#a8adb5" font-size="11">2</text>
+<polyline points="46,180.3 266,180.3" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="40" y="184.3" text-anchor="end" fill="#a8adb5" font-size="11">4</text>
+<polyline points="46,147.4 266,147.4" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="40" y="151.4" text-anchor="end" fill="#a8adb5" font-size="11">6</text>
+<polyline points="46,114.6 266,114.6" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="40" y="118.6" text-anchor="end" fill="#a8adb5" font-size="11">8</text>
+<polyline points="46,81.7 266,81.7" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="40" y="85.7" text-anchor="end" fill="#a8adb5" font-size="11">10</text>
+<polyline points="46,48.9 266,48.9" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="40" y="52.9" text-anchor="end" fill="#a8adb5" font-size="11">12</text>
+<polyline points="46,16 266,16" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="40" y="20" text-anchor="end" fill="#a8adb5" font-size="11">14</text>
+<text x="156" y="278" text-anchor="middle" fill="#e4e4e4" font-size="11">Current (A)</text>
+<text transform="translate(12 131) rotate(-90)" text-anchor="middle" fill="#e4e4e4" font-size="11">Flux linkage ψ (mWb)</text>
+<polyline points="46,246 253.4,44.8" fill="none" stroke="#e0943d" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="46,172.8 253.4,57.9" fill="none" stroke="#b08fe8" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="46,246 52.3,236.2 58.6,226.7 64.9,217.5 71.1,208.7 77.4,200.2 83.7,192 90,184.2 96.3,176.7 102.6,169.5 108.9,162.5 115.1,155.9 121.4,149.6 127.7,143.5 134,137.7 140.3,132.1 146.6,126.7 152.9,121.5 159.1,116.5 165.4,111.7 171.7,107.1 178,102.6 184.3,98.3 190.6,94.2 196.9,90.1 203.1,86.3 209.4,82.5 215.7,78.8 222,75.3 228.3,71.9 234.6,68.6 240.9,65.3 247.1,62.2 253.4,59.1" fill="none" stroke="#81d4fa" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="222" cy="75.3" r="4.5" fill="#e4e4e4" stroke="none" stroke-width="1"/>
+<text x="208" y="66.3" text-anchor="middle" fill="#e4e4e4" font-size="14" font-weight="bold">P</text>
+<polyline points="330,16 330,246" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="330" y="261" text-anchor="middle" fill="#a8adb5" font-size="11">0</text>
+<polyline points="360.7,16 360.7,246" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="360.7" y="261" text-anchor="middle" fill="#a8adb5" font-size="11">50</text>
+<polyline points="391.4,16 391.4,246" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="391.4" y="261" text-anchor="middle" fill="#a8adb5" font-size="11">100</text>
+<polyline points="422.1,16 422.1,246" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="422.1" y="261" text-anchor="middle" fill="#a8adb5" font-size="11">150</text>
+<polyline points="452.9,16 452.9,246" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="452.9" y="261" text-anchor="middle" fill="#a8adb5" font-size="11">200</text>
+<polyline points="483.6,16 483.6,246" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="483.6" y="261" text-anchor="middle" fill="#a8adb5" font-size="11">250</text>
+<polyline points="514.3,16 514.3,246" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="514.3" y="261" text-anchor="middle" fill="#a8adb5" font-size="11">300</text>
+<polyline points="545,16 545,246" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="545" y="261" text-anchor="middle" fill="#a8adb5" font-size="11">350</text>
+<polyline points="330,246 545,246" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="324" y="250" text-anchor="end" fill="#a8adb5" font-size="11">0</text>
+<polyline points="330,213.1 545,213.1" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="324" y="217.1" text-anchor="end" fill="#a8adb5" font-size="11">10</text>
+<polyline points="330,180.3 545,180.3" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="324" y="184.3" text-anchor="end" fill="#a8adb5" font-size="11">20</text>
+<polyline points="330,147.4 545,147.4" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="324" y="151.4" text-anchor="end" fill="#a8adb5" font-size="11">30</text>
+<polyline points="330,114.6 545,114.6" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="324" y="118.6" text-anchor="end" fill="#a8adb5" font-size="11">40</text>
+<polyline points="330,81.7 545,81.7" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="324" y="85.7" text-anchor="end" fill="#a8adb5" font-size="11">50</text>
+<polyline points="330,48.9 545,48.9" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="324" y="52.9" text-anchor="end" fill="#a8adb5" font-size="11">60</text>
+<polyline points="330,16 545,16" fill="none" stroke="#43474f" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="324" y="20" text-anchor="end" fill="#a8adb5" font-size="11">70</text>
+<text x="437.5" y="278" text-anchor="middle" fill="#e4e4e4" font-size="11">Current (A)</text>
+<text transform="translate(296 131) rotate(-90)" text-anchor="middle" fill="#e4e4e4" font-size="11">Inductance (µH)</text>
+<polyline points="333.1,49.6 336.1,50.7 339.2,52 342.3,53.4 345.4,54.8 348.4,56.3 351.5,57.9 354.6,59.5 357.6,61.1 360.7,62.7 363.8,64.4 366.9,66 369.9,67.7 373,69.3 376.1,71 379.1,72.6 382.2,74.3 385.3,75.9 388.4,77.5 391.4,79.1 394.5,80.7 397.6,82.2 400.6,83.8 403.7,85.3 406.8,86.8 409.9,88.3 412.9,89.8 416,91.2 419.1,92.7 422.1,94.1 425.2,95.5 428.3,96.8 431.4,98.2 434.4,99.5 437.5,100.8 440.6,102.1 443.6,103.4 446.7,104.6 449.8,105.9 452.9,107.1 455.9,108.3 459,109.4 462.1,110.6 465.1,111.7 468.2,112.9 471.3,114 474.4,115 477.4,116.1 480.5,117.2 483.6,118.2 486.6,119.2 489.7,120.2 492.8,121.2 495.9,122.2 498.9,123.1 502,124.1 505.1,125 508.1,125.9 511.2,126.8 514.3,127.7 517.4,128.6 520.4,129.4 523.5,130.3 526.6,131.1 529.6,131.9 532.7,132.7" fill="none" stroke="#e0943d" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="333.1,50.6 336.1,53.1 339.2,56 342.3,59 345.4,62.2 348.4,65.6 351.5,68.9 354.6,72.3 357.6,75.8 360.7,79.2 363.8,82.5 366.9,85.9 369.9,89.2 373,92.5 376.1,95.7 379.1,98.9 382.2,101.9 385.3,105 388.4,107.9 391.4,110.8 394.5,113.7 397.6,116.4 400.6,119.1 403.7,121.7 406.8,124.3 409.9,126.8 412.9,129.2 416,131.6 419.1,133.9 422.1,136.1 425.2,138.2 428.3,140.4 431.4,142.4 434.4,144.4 437.5,146.3 440.6,148.2 443.6,150 446.7,151.8 449.8,153.5 452.9,155.2 455.9,156.8 459,158.4 462.1,159.9 465.1,161.4 468.2,162.9 471.3,164.3 474.4,165.7 477.4,167 480.5,168.3 483.6,169.5 486.6,170.8 489.7,172 492.8,173.1 495.9,174.2 498.9,175.3 502,176.4 505.1,177.4 508.1,178.4 511.2,179.4 514.3,180.4 517.4,181.3 520.4,182.2 523.5,183.1 526.6,183.9 529.6,184.8 532.7,185.6" fill="none" stroke="#b08fe8" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="502,246 502,16" fill="none" stroke="#a8adb5" stroke-width="1.2" stroke-linejoin="round" stroke-dasharray="4 3"/>
+<text x="497" y="29.1" text-anchor="end" fill="#e4e4e4" font-size="14" font-weight="bold">P</text>
+<polyline points="80,304 106,304" fill="none" stroke="#e0943d" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="112" y="308.5" fill="#e4e4e4" font-size="12">apparent, ψ / i</text>
+<polyline points="280,304 306,304" fill="none" stroke="#b08fe8" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="312" y="308.5" fill="#e4e4e4" font-size="12">incremental, dψ / di</text>
+</svg>

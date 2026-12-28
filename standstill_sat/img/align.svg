@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="200" viewBox="0 0 560 200" font-family="Roboto, Arial, sans-serif">
+<rect width="560" height="200" rx="8" fill="#26282c"/>
+<path d="M 80.6 46.5 A 42 42 0 0 0 109.4 125.5 Z" fill="#d9544f" stroke="none" stroke-width="2"/>
+<text x="70.2" y="90.4" text-anchor="middle" fill="#ffffff" font-size="14" font-weight="bold">N</text>
+<path d="M 109.4 125.5 A 42 42 0 0 0 80.6 46.5 Z" fill="#4d7fd0" stroke="none" stroke-width="2"/>
+<text x="116.7" y="83.1" text-anchor="middle" fill="#ffffff" font-size="14" font-weight="bold">S</text>
+<polyline points="95,86 36,107.5" fill="none" stroke="#e5605a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="29.2,109.9 39,110.4 36.4,103.3" fill="#e5605a"/>
+<polyline points="170,86 186.8,86" fill="none" stroke="#e4e4e4" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="194,86 185,82.2 185,89.8" fill="#e4e4e4"/>
+<path d="M 292.7 124.1 A 42 42 0 0 0 257.3 47.9 Z" fill="#d9544f" stroke="none" stroke-width="2"/>
+<text x="299.7" y="89.4" text-anchor="middle" fill="#ffffff" font-size="14" font-weight="bold">N</text>
+<path d="M 257.3 47.9 A 42 42 0 0 0 292.7 124.1 Z" fill="#4d7fd0" stroke="none" stroke-width="2"/>
+<text x="254.1" y="100.8" text-anchor="middle" fill="#ffffff" font-size="14" font-weight="bold">S</text>
+<polyline points="275,86 331.9,59.5" fill="none" stroke="#e5605a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="338.4,56.4 328.7,56.8 331.9,63.6" fill="#e5605a"/>
+<polyline points="323.5,73.9 349.9,67.3" fill="none" stroke="#e0943d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="358.4,65.2 346.7,63.4 348.9,72.3" fill="#e0943d"/>
+<polyline points="366,86 382.8,86" fill="none" stroke="#e4e4e4" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="390,86 381,82.2 381,89.8" fill="#e4e4e4"/>
+<path d="M 482.7 124.1 A 42 42 0 0 0 447.3 47.9 Z" fill="#d9544f" stroke="none" stroke-width="2" opacity="0.6"/>
+<text x="489.7" y="89.4" text-anchor="middle" fill="#ffffff" font-size="14" font-weight="bold">N</text>
+<path d="M 447.3 47.9 A 42 42 0 0 0 482.7 124.1 Z" fill="#4d7fd0" stroke="none" stroke-width="2" opacity="0.6"/>
+<text x="444.1" y="100.8" text-anchor="middle" fill="#ffffff" font-size="14" font-weight="bold">S</text>
+<polyline points="465,86 521.9,59.5" fill="none" stroke="#e5605a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="528.4,56.4 518.7,56.8 521.9,63.6" fill="#e5605a"/>
+<polyline points="465,86 436.8,25.5" fill="none" stroke="#7fc87f" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="433.7,18.9 434.1,28.7 441,25.5" fill="#7fc87f"/>
+<polyline points="465,86 411.6,48.6" fill="none" stroke="#e0943d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="404.4,43.6 410.7,53.6 416,46.1" fill="#e0943d"/>
+<polyline points="452.3,58.8 451.7,59.1 451.1,59.4 450.6,59.7 450,60 449.4,60.4 448.9,60.7 448.3,61.1 447.8,61.4 447.3,61.8 446.7,62.2 446.2,62.6 445.7,63 445.2,63.4 444.7,63.9 444.3,64.3 443.8,64.8 443.3,65.3 442.9,65.7 442.4,66.2 442,66.7 441.6,67.2 441.2,67.7 440.8,68.3 440.4,68.8" fill="none" stroke="#e0943d" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="537.5" y="52.2" text-anchor="middle" fill="#e5605a" font-size="15" font-weight="bold" font-style="italic">d</text>
+<text x="430.3" y="11.7" text-anchor="middle" fill="#7fc87f" font-size="15" font-weight="bold" font-style="italic">q</text>
+<text x="95" y="166" text-anchor="middle" fill="#e4e4e4" font-size="12" font-weight="bold">The rotor stands</text>
+<text x="95" y="183" text-anchor="middle" fill="#e4e4e4" font-size="12" font-weight="bold">somewhere</text>
+<text x="275" y="166" text-anchor="middle" fill="#e4e4e4" font-size="12" font-weight="bold">Current pulls the d axis</text>
+<text x="275" y="183" text-anchor="middle" fill="#e4e4e4" font-size="12" font-weight="bold">to a known angle</text>
+<text x="465" y="166" text-anchor="middle" fill="#e4e4e4" font-size="12" font-weight="bold">Short triangles at</text>
+<text x="465" y="183" text-anchor="middle" fill="#e4e4e4" font-size="12" font-weight="bold">an angle from q</text>
+</svg>

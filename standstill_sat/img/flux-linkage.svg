@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="150" viewBox="0 0 560 150" font-family="Roboto, Arial, sans-serif">
+<rect width="560" height="150" rx="8" fill="#26282c"/>
+<path d="M 140 20 A 11 42 0 0 1 140 104" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<polyline points="35,38 238.6,38" fill="none" stroke="#81d4fa" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="245,38 237,34.6 237,41.4" fill="#81d4fa"/>
+<polyline points="35,50 238.6,50" fill="none" stroke="#81d4fa" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="245,50 237,46.6 237,53.4" fill="#81d4fa"/>
+<polyline points="35,62 238.6,62" fill="none" stroke="#81d4fa" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="245,62 237,58.6 237,65.4" fill="#81d4fa"/>
+<polyline points="35,74 238.6,74" fill="none" stroke="#81d4fa" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="245,74 237,70.6 237,77.4" fill="#81d4fa"/>
+<polyline points="35,86 238.6,86" fill="none" stroke="#81d4fa" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="245,86 237,82.6 237,89.4" fill="#81d4fa"/>
+<path d="M 140 20 A 11 42 0 0 0 140 104" fill="none" stroke="#c87941" stroke-width="3"/>
+<text x="140" y="134" text-anchor="middle" fill="#e4e4e4" font-size="13" font-weight="bold">One turn: flux Φ</text>
+<path d="M 392 20 A 11 42 0 0 1 392 104" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<path d="M 406 20 A 11 42 0 0 1 406 104" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<path d="M 420 20 A 11 42 0 0 1 420 104" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<path d="M 434 20 A 11 42 0 0 1 434 104" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<path d="M 448 20 A 11 42 0 0 1 448 104" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<polyline points="315,38 518.6,38" fill="none" stroke="#81d4fa" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="525,38 517,34.6 517,41.4" fill="#81d4fa"/>
+<polyline points="315,50 518.6,50" fill="none" stroke="#81d4fa" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="525,50 517,46.6 517,53.4" fill="#81d4fa"/>
+<polyline points="315,62 518.6,62" fill="none" stroke="#81d4fa" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="525,62 517,58.6 517,65.4" fill="#81d4fa"/>
+<polyline points="315,74 518.6,74" fill="none" stroke="#81d4fa" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="525,74 517,70.6 517,77.4" fill="#81d4fa"/>
+<polyline points="315,86 518.6,86" fill="none" stroke="#81d4fa" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="525,86 517,82.6 517,89.4" fill="#81d4fa"/>
+<path d="M 392 20 A 11 42 0 0 0 392 104" fill="none" stroke="#c87941" stroke-width="3"/>
+<path d="M 406 20 A 11 42 0 0 0 406 104" fill="none" stroke="#c87941" stroke-width="3"/>
+<path d="M 420 20 A 11 42 0 0 0 420 104" fill="none" stroke="#c87941" stroke-width="3"/>
+<path d="M 434 20 A 11 42 0 0 0 434 104" fill="none" stroke="#c87941" stroke-width="3"/>
+<path d="M 448 20 A 11 42 0 0 0 448 104" fill="none" stroke="#c87941" stroke-width="3"/>
+<text x="420" y="134" text-anchor="middle" fill="#e4e4e4" font-size="13" font-weight="bold">N turns: flux linkage ψ = N · Φ</text>
+</svg>

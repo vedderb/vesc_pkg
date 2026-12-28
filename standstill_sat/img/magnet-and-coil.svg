@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="270" viewBox="0 0 560 270" font-family="Roboto, Arial, sans-serif">
+<rect width="560" height="270" rx="8" fill="#26282c"/>
+<polyline points="10,125 270,125" fill="none" stroke="#81d4fa" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="52,125 43,121.2 43,128.8" fill="#81d4fa"/>
+<polygon points="232,125 223,121.2 223,128.8" fill="#81d4fa"/>
+<ellipse cx="140" cy="98" rx="60" ry="14" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="135,84 144,87.8 144,80.2" fill="#81d4fa"/>
+<ellipse cx="140" cy="152" rx="60" ry="14" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="135,166 144,169.8 144,162.2" fill="#81d4fa"/>
+<ellipse cx="140" cy="91.2" rx="76" ry="24" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="135,67.2 144,71 144,63.5" fill="#81d4fa"/>
+<ellipse cx="140" cy="158.8" rx="76" ry="24" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="135,182.8 144,186.5 144,179" fill="#81d4fa"/>
+<ellipse cx="140" cy="82.5" rx="94" ry="36" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="135,46.5 144,50.3 144,42.7" fill="#81d4fa"/>
+<ellipse cx="140" cy="167.5" rx="94" ry="36" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="135,203.5 144,207.3 144,199.7" fill="#81d4fa"/>
+<ellipse cx="140" cy="71.8" rx="112" ry="50" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="135,21.8 144,25.5 144,18" fill="#81d4fa"/>
+<ellipse cx="140" cy="178.2" rx="112" ry="50" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="135,228.2 144,232 144,224.5" fill="#81d4fa"/>
+<rect x="95" y="110" width="45" height="30" rx="0" fill="#4d7fd0" stroke="none"/>
+<rect x="140" y="110" width="45" height="30" rx="0" fill="#d9544f" stroke="none"/>
+<text x="118" y="130" text-anchor="middle" fill="#ffffff" font-size="15" font-weight="bold">S</text>
+<text x="162" y="130" text-anchor="middle" fill="#ffffff" font-size="15" font-weight="bold">N</text>
+<text x="140" y="258" text-anchor="middle" fill="#e4e4e4" font-size="13" font-weight="bold">A permanent magnet</text>
+<polyline points="290,125 550,125" fill="none" stroke="#81d4fa" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="332,125 323,121.2 323,128.8" fill="#81d4fa"/>
+<polygon points="512,125 503,121.2 503,128.8" fill="#81d4fa"/>
+<path d="M 381.5 101 A 7 24 0 0 1 381.5 149" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<path d="M 392.5 101 A 7 24 0 0 1 392.5 149" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<path d="M 403.5 101 A 7 24 0 0 1 403.5 149" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<path d="M 414.5 101 A 7 24 0 0 1 414.5 149" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<path d="M 425.5 101 A 7 24 0 0 1 425.5 149" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<path d="M 436.5 101 A 7 24 0 0 1 436.5 149" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<path d="M 447.5 101 A 7 24 0 0 1 447.5 149" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<path d="M 458.5 101 A 7 24 0 0 1 458.5 149" fill="none" stroke="#c87941" stroke-width="2.5" opacity="0.4"/>
+<ellipse cx="420" cy="98" rx="60" ry="14" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="415,84 424,87.8 424,80.2" fill="#81d4fa"/>
+<ellipse cx="420" cy="152" rx="60" ry="14" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="415,166 424,169.8 424,162.2" fill="#81d4fa"/>
+<ellipse cx="420" cy="91.2" rx="76" ry="24" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="415,67.2 424,71 424,63.5" fill="#81d4fa"/>
+<ellipse cx="420" cy="158.8" rx="76" ry="24" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="415,182.8 424,186.5 424,179" fill="#81d4fa"/>
+<ellipse cx="420" cy="82.5" rx="94" ry="36" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="415,46.5 424,50.3 424,42.7" fill="#81d4fa"/>
+<ellipse cx="420" cy="167.5" rx="94" ry="36" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="415,203.5 424,207.3 424,199.7" fill="#81d4fa"/>
+<ellipse cx="420" cy="71.8" rx="112" ry="50" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="415,21.8 424,25.5 424,18" fill="#81d4fa"/>
+<ellipse cx="420" cy="178.2" rx="112" ry="50" fill="none" stroke="#81d4fa" stroke-width="1.5"/>
+<polygon points="415,228.2 424,232 424,224.5" fill="#81d4fa"/>
+<path d="M 381.5 101 A 7 24 0 0 0 381.5 149" fill="none" stroke="#c87941" stroke-width="3"/>
+<path d="M 392.5 101 A 7 24 0 0 0 392.5 149" fill="none" stroke="#c87941" stroke-width="3"/>
+<path d="M 403.5 101 A 7 24 0 0 0 403.5 149" fill="none" stroke="#c87941" stroke-width="3"/>
+<path d="M 414.5 101 A 7 24 0 0 0 414.5 149" fill="none" stroke="#c87941" stroke-width="3"/>
+<path d="M 425.5 101 A 7 24 0 0 0 425.5 149" fill="none" stroke="#c87941" stroke-width="3"/>
+<path d="M 436.5 101 A 7 24 0 0 0 436.5 149" fill="none" stroke="#c87941" stroke-width="3"/>
+<path d="M 447.5 101 A 7 24 0 0 0 447.5 149" fill="none" stroke="#c87941" stroke-width="3"/>
+<path d="M 458.5 101 A 7 24 0 0 0 458.5 149" fill="none" stroke="#c87941" stroke-width="3"/>
+<polyline points="382,149 382,183 358,183" fill="none" stroke="#c87941" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="458,149 458,183 482,183" fill="none" stroke="#c87941" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="292" y="174" width="62" height="18" rx="0" fill="#26282c" stroke="none"/>
+<text x="295" y="187" fill="#e0943d" font-size="12" font-weight="bold">current i</text>
+<polyline points="348,192 369.6,192" fill="none" stroke="#e0943d" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="376,192 368,188.6 368,195.4" fill="#e0943d"/>
+<text x="312" y="117" text-anchor="middle" fill="#4d7fd0" font-size="15" font-weight="bold">S</text>
+<text x="528" y="117" text-anchor="middle" fill="#d9544f" font-size="15" font-weight="bold">N</text>
+<text x="420" y="258" text-anchor="middle" fill="#e4e4e4" font-size="13" font-weight="bold">A coil carrying current</text>
+</svg>

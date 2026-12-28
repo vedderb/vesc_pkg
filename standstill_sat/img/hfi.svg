@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="230" viewBox="0 0 560 230" font-family="Roboto, Arial, sans-serif">
+<rect width="560" height="230" rx="8" fill="#26282c"/>
+<path d="M 140 69 A 26 26 0 0 1 140 121 Z" fill="#d9544f" stroke="none" stroke-width="2" opacity="0.45"/>
+<path d="M 140 69 A 26 26 0 0 0 140 121 Z" fill="#4d7fd0" stroke="none" stroke-width="2" opacity="0.45"/>
+<polyline points="45,95 232.8,95" fill="none" stroke="#e5605a" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="240,95 231,91.2 231,98.8" fill="#e5605a"/>
+<text x="246" y="100" fill="#e5605a" font-size="16" font-weight="bold" font-style="italic">d</text>
+<polyline points="140,165 140,22.2" fill="none" stroke="#7fc87f" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="140,15 136.2,24 143.8,24" fill="#7fc87f"/>
+<text x="147" y="25" fill="#7fc87f" font-size="16" font-weight="bold" font-style="italic">q</text>
+<ellipse cx="140" cy="95" rx="78" ry="48" fill="#81d4fa" fill-opacity="0.12" stroke="#81d4fa" stroke-width="2.5" transform="rotate(0 140 95)"/>
+<text x="140" y="194" text-anchor="middle" fill="#e4e4e4" font-size="13" font-weight="bold">Without cross coupling</text>
+<text x="140" y="212" text-anchor="middle" fill="#a8adb5" font-size="12">the long axis is on d</text>
+<path d="M 420 69 A 26 26 0 0 1 420 121 Z" fill="#d9544f" stroke="none" stroke-width="2" opacity="0.45"/>
+<path d="M 420 69 A 26 26 0 0 0 420 121 Z" fill="#4d7fd0" stroke="none" stroke-width="2" opacity="0.45"/>
+<polyline points="325,95 512.8,95" fill="none" stroke="#e5605a" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="520,95 511,91.2 511,98.8" fill="#e5605a"/>
+<text x="526" y="100" fill="#e5605a" font-size="16" font-weight="bold" font-style="italic">d</text>
+<polyline points="420,165 420,22.2" fill="none" stroke="#7fc87f" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="420,15 416.2,24 423.8,24" fill="#7fc87f"/>
+<text x="427" y="25" fill="#7fc87f" font-size="16" font-weight="bold" font-style="italic">q</text>
+<ellipse cx="420" cy="95" rx="78" ry="48" fill="#81d4fa" fill-opacity="0.12" stroke="#81d4fa" stroke-width="2.5" transform="rotate(-17 420 95)"/>
+<polyline points="332,121.9 511.8,66.9" fill="none" stroke="#81d4fa" stroke-width="1.5" stroke-linejoin="round" stroke-dasharray="5 3"/>
+<polyline points="482,95 482,94.2 482,93.5 482,92.7 481.9,91.9 481.9,91.2 481.8,90.4 481.8,89.6 481.7,88.9 481.6,88.1 481.5,87.4 481.4,86.6 481.3,85.8 481.2,85.1 481.1,84.3 480.9,83.6 480.8,82.8 480.6,82.1 480.5,81.3 480.3,80.6 480.1,79.8 479.9,79.1 479.7,78.3 479.5,77.6 479.3,76.9" fill="none" stroke="#e4e4e4" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="492" y="61" fill="#81d4fa" font-size="12">where HFI</text>
+<text x="518" y="75" fill="#81d4fa" font-size="12">finds d</text>
+<text x="420" y="194" text-anchor="middle" fill="#e4e4e4" font-size="13" font-weight="bold">With cross coupling</text>
+<text x="420" y="212" text-anchor="middle" fill="#a8adb5" font-size="12">it tilts, and so does the angle</text>
+</svg>

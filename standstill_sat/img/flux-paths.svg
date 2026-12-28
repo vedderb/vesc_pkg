@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="240" viewBox="0 0 560 240" font-family="Roboto, Arial, sans-serif">
+<rect width="560" height="240" rx="8" fill="#26282c"/>
+<circle cx="96" cy="98" r="86" fill="#4b5059" stroke="#70757f" stroke-width="1.5"/>
+<rect x="91" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(15 96 98)"/>
+<rect x="91" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(45 96 98)"/>
+<rect x="91" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(75 96 98)"/>
+<rect x="91" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(105 96 98)"/>
+<rect x="91" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(135 96 98)"/>
+<rect x="91" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(165 96 98)"/>
+<rect x="91" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(195 96 98)"/>
+<rect x="91" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(225 96 98)"/>
+<rect x="91" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(255 96 98)"/>
+<rect x="91" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(285 96 98)"/>
+<rect x="91" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(315 96 98)"/>
+<rect x="91" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(345 96 98)"/>
+<circle cx="96" cy="98" r="57" fill="#26282c" stroke="none" stroke-width="1"/>
+<circle cx="96" cy="98" r="53" fill="#4b5059" stroke="#70757f" stroke-width="1"/>
+<rect x="59" y="68" width="10" height="60" rx="0" fill="#4d7fd0" stroke="none"/>
+<text x="64" y="141" text-anchor="middle" fill="#7ba6ee" font-size="12" font-weight="bold">S</text>
+<rect x="123" y="68" width="10" height="60" rx="0" fill="#d9544f" stroke="none"/>
+<text x="128" y="141" text-anchor="middle" fill="#d9544f" font-size="12" font-weight="bold">N</text>
+<path d="M 21.7 88 L 170.3 88 A 75 75 0 0 0 21.7 88" fill="none" stroke="#81d4fa" stroke-width="2"/>
+<polygon points="110,88 102,84.6 102,91.4" fill="#81d4fa"/>
+<polygon points="92,23 100,26.4 100,19.6" fill="#81d4fa"/>
+<path d="M 21.7 108 L 170.3 108 A 75 75 0 0 1 21.7 108" fill="none" stroke="#81d4fa" stroke-width="2"/>
+<polygon points="110,108 102,104.6 102,111.4" fill="#81d4fa"/>
+<polygon points="92,173 100,176.4 100,169.6" fill="#81d4fa"/>
+<text x="96" y="208" text-anchor="middle" fill="#e4e4e4" font-size="13" font-weight="bold">d axis flux</text>
+<text x="96" y="226" text-anchor="middle" fill="#a8adb5" font-size="12">crosses the magnets</text>
+<circle cx="280" cy="98" r="86" fill="#4b5059" stroke="#70757f" stroke-width="1.5"/>
+<rect x="275" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(15 280 98)"/>
+<rect x="275" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(45 280 98)"/>
+<rect x="275" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(75 280 98)"/>
+<rect x="275" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(105 280 98)"/>
+<rect x="275" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(135 280 98)"/>
+<rect x="275" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(165 280 98)"/>
+<rect x="275" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(195 280 98)"/>
+<rect x="275" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(225 280 98)"/>
+<rect x="275" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(255 280 98)"/>
+<rect x="275" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(285 280 98)"/>
+<rect x="275" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(315 280 98)"/>
+<rect x="275" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(345 280 98)"/>
+<circle cx="280" cy="98" r="57" fill="#26282c" stroke="none" stroke-width="1"/>
+<circle cx="280" cy="98" r="53" fill="#4b5059" stroke="#70757f" stroke-width="1"/>
+<rect x="243" y="68" width="10" height="60" rx="0" fill="#4d7fd0" stroke="none"/>
+<text x="248" y="141" text-anchor="middle" fill="#7ba6ee" font-size="12" font-weight="bold">S</text>
+<rect x="307" y="68" width="10" height="60" rx="0" fill="#d9544f" stroke="none"/>
+<text x="312" y="141" text-anchor="middle" fill="#d9544f" font-size="12" font-weight="bold">N</text>
+<path d="M 270 169.3 L 270 26.7 A 72 72 0 0 0 270 169.3" fill="none" stroke="#e0943d" stroke-width="2"/>
+<polygon points="270,66 266.6,74 273.4,74" fill="#e0943d"/>
+<polygon points="208,102 211.4,94 204.6,94" fill="#e0943d"/>
+<path d="M 290 169.3 L 290 26.7 A 72 72 0 0 1 290 169.3" fill="none" stroke="#e0943d" stroke-width="2"/>
+<polygon points="290,66 286.6,74 293.4,74" fill="#e0943d"/>
+<polygon points="352,102 355.4,94 348.6,94" fill="#e0943d"/>
+<text x="280" y="208" text-anchor="middle" fill="#e4e4e4" font-size="13" font-weight="bold">q axis flux</text>
+<text x="280" y="226" text-anchor="middle" fill="#a8adb5" font-size="12">stays in the iron</text>
+<circle cx="464" cy="98" r="86" fill="#4b5059" stroke="#70757f" stroke-width="1.5"/>
+<rect x="459" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(15 464 98)"/>
+<rect x="459" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(45 464 98)"/>
+<rect x="459" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(75 464 98)"/>
+<rect x="459" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(105 464 98)"/>
+<rect x="459" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(135 464 98)"/>
+<rect x="459" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(165 464 98)"/>
+<rect x="459" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(195 464 98)"/>
+<rect x="459" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(225 464 98)"/>
+<rect x="459" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(255 464 98)"/>
+<rect x="459" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(285 464 98)"/>
+<rect x="459" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(315 464 98)"/>
+<rect x="459" y="32" width="10" height="12" rx="0" fill="#26282c" stroke="none" transform="rotate(345 464 98)"/>
+<path d="M 540.1 62.5 A 84 84 0 0 0 499.5 21.9 L 491.9 38.2 A 66 66 0 0 1 523.8 70.1 Z" fill="#c9a93a" stroke="none" stroke-width="1" opacity="0.75"/>
+<path d="M 428.5 21.9 A 84 84 0 0 0 387.9 62.5 L 404.2 70.1 A 66 66 0 0 1 436.1 38.2 Z" fill="#c9a93a" stroke="none" stroke-width="1" opacity="0.75"/>
+<path d="M 387.9 133.5 A 84 84 0 0 0 428.5 174.1 L 436.1 157.8 A 66 66 0 0 1 404.2 125.9 Z" fill="#c9a93a" stroke="none" stroke-width="1" opacity="0.75"/>
+<path d="M 499.5 174.1 A 84 84 0 0 0 540.1 133.5 L 523.8 125.9 A 66 66 0 0 1 491.9 157.8 Z" fill="#c9a93a" stroke="none" stroke-width="1" opacity="0.75"/>
+<circle cx="464" cy="98" r="57" fill="#26282c" stroke="none" stroke-width="1"/>
+<circle cx="464" cy="98" r="53" fill="#4b5059" stroke="#70757f" stroke-width="1"/>
+<circle cx="464" cy="98" r="22" fill="#c9a93a" stroke="none" stroke-width="1" opacity="0.6"/>
+<rect x="427" y="68" width="10" height="60" rx="0" fill="#4d7fd0" stroke="none"/>
+<text x="432" y="141" text-anchor="middle" fill="#7ba6ee" font-size="12" font-weight="bold">S</text>
+<rect x="491" y="68" width="10" height="60" rx="0" fill="#d9544f" stroke="none"/>
+<text x="496" y="141" text-anchor="middle" fill="#d9544f" font-size="12" font-weight="bold">N</text>
+<path d="M 389.7 88 L 538.3 88 A 75 75 0 0 0 389.7 88" fill="none" stroke="#81d4fa" stroke-width="2"/>
+<polygon points="478,88 470,84.6 470,91.4" fill="#81d4fa"/>
+<polygon points="460,23 468,26.4 468,19.6" fill="#81d4fa"/>
+<path d="M 389.7 108 L 538.3 108 A 75 75 0 0 1 389.7 108" fill="none" stroke="#81d4fa" stroke-width="2"/>
+<polygon points="478,108 470,104.6 470,111.4" fill="#81d4fa"/>
+<polygon points="460,173 468,176.4 468,169.6" fill="#81d4fa"/>
+<path d="M 454 169.3 L 454 26.7 A 72 72 0 0 0 454 169.3" fill="none" stroke="#e0943d" stroke-width="2"/>
+<polygon points="454,66 450.6,74 457.4,74" fill="#e0943d"/>
+<polygon points="392,102 395.4,94 388.6,94" fill="#e0943d"/>
+<path d="M 474 169.3 L 474 26.7 A 72 72 0 0 1 474 169.3" fill="none" stroke="#e0943d" stroke-width="2"/>
+<polygon points="474,66 470.6,74 477.4,74" fill="#e0943d"/>
+<polygon points="536,102 539.4,94 532.6,94" fill="#e0943d"/>
+<text x="464" y="208" text-anchor="middle" fill="#e4e4e4" font-size="13" font-weight="bold">Both</text>
+<text x="464" y="226" text-anchor="middle" fill="#a8adb5" font-size="12">share the same iron</text>
+</svg>
