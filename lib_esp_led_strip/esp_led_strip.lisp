@@ -4,6 +4,8 @@
 (import "esp_led_strip/esp_led_strip_esp32s3.bin" 'lib-esp32s3)
 (import "esp_led_strip/esp_led_strip_esp32s31.bin" 'lib-esp32s31)
 (import "esp_led_strip/esp_led_strip_esp32p4.bin" 'lib-esp32p4)
+(import "esp_led_version.lisp" 'esp_led-version-gen)
+(read-eval-program esp_led-version-gen)
 
 ; Native libs only run on the chip they were built for. Requires firmware
 ; with support for (sysinfo 'hw-target).
@@ -21,7 +23,11 @@
 
 (if (eq lib nil)
     (print (str-merge "esp_led_strip: no native lib for target " target))
-    (load-native-lib lib)
+    {
+        (load-native-lib lib)
+        (print (str-merge "esp_led_strip " (to-str esp_led-version)
+            " on " target))
+    }
 )
 
 ; The test UI sends lisp expressions as custom app data - evaluate them.
