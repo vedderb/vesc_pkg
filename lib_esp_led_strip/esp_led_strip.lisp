@@ -32,11 +32,12 @@
                 (if (and (> (buflen data) 0) (= (bufget-u8 data 0) 40))
                     {
                         ; trap keeps a bad command from killing the handler;
-                        ; log the error and the offending command so failures
-                        ; are visible in the VESC Tool lisp console.
+                        ; log it so failures show in the lisp console.
+                        ; Print res whole: (ix res 1) would return the error symbol,
+                        ; which raises again and kills this handler.
                         (var res (trap (eval (read data))))
                         (if (eq (car res) 'exit-error)
-                            (print (list "esp_led eval error" (ix res 1) data)))
+                            (print (list "esp_led eval error" res data)))
                     }
             ))
             (_ nil)
