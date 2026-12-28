@@ -1,6 +1,8 @@
+(import "esp_led_strip/esp_led_strip_esp32.bin" 'lib-esp32)
 (import "esp_led_strip/esp_led_strip_esp32c3.bin" 'lib-esp32c3)
 (import "esp_led_strip/esp_led_strip_esp32c6.bin" 'lib-esp32c6)
 (import "esp_led_strip/esp_led_strip_esp32s3.bin" 'lib-esp32s3)
+(import "esp_led_strip/esp_led_strip_esp32s31.bin" 'lib-esp32s31)
 (import "esp_led_strip/esp_led_strip_esp32p4.bin" 'lib-esp32p4)
 
 ; Native libs only run on the chip they were built for. Requires firmware
@@ -8,9 +10,11 @@
 (def target (sysinfo 'hw-target))
 
 (def lib (cond
+    ((= (str-cmp target "esp32") 0) lib-esp32)
     ((= (str-cmp target "esp32c3") 0) lib-esp32c3)
     ((= (str-cmp target "esp32c6") 0) lib-esp32c6)
     ((= (str-cmp target "esp32s3") 0) lib-esp32s3)
+    ((= (str-cmp target "esp32s31") 0) lib-esp32s31)
     ((= (str-cmp target "esp32p4") 0) lib-esp32p4)
     (t nil)
 ))

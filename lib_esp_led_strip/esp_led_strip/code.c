@@ -1456,7 +1456,7 @@ static lbm_value ext_seg_auto_white(lbm_value *a, lbm_uint n) { return set_one(a
 
 // The extension list, written once and consumed two different ways.
 //
-// On the S3 it becomes a table walked at init. That is a code-size
+// On the ESP32 and S3 it becomes a table walked at init. That is a code-size
 // decision, and a sharp one: the S3 linker script puts .rodata in the data
 // region but .literal - where the name and function pointers of each inline
 // call land - in the *code* region (c_libs/express/link_esp32s3.ld). As a
@@ -1504,7 +1504,7 @@ static lbm_value ext_seg_auto_white(lbm_value *a, lbm_uint n) { return set_one(a
 	X("ext-esp_led-fps", ext_fps) \
 	X("ext-esp_led-seg-auto-white", ext_seg_auto_white)
 
-#ifdef CONFIG_IDF_TARGET_ESP32S3
+#if defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S3)
 #define X(name_, fn_) {name_, fn_},
 static const struct {
 	char *name;
@@ -1550,7 +1550,7 @@ INIT_FUN(lib_info *info) {
 	info->arg = st;
 	info->stop_fun = stop;
 
-#ifdef CONFIG_IDF_TARGET_ESP32S3
+#if defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S3)
 	for (unsigned int i = 0; i < sizeof(extensions) / sizeof(extensions[0]); i++) {
 		VESC_IF->lbm_add_extension(extensions[i].name, extensions[i].fn);
 	}

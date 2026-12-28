@@ -88,10 +88,10 @@ else ifeq ($(ARCH),esp32)
 #    initialized POINTERS (e.g. const char *tab[] = {"a", ...}) hold
 #    meaningless link-time addresses at runtime - store names as
 #    fixed-size char arrays and use index/offset tables instead.
-#  - Xtensa target (esp32s3): Xtensa cannot generate position-independent
+#  - Xtensa targets (esp32, esp32s3): Xtensa cannot generate position-independent
 #    code, so the lib is linked at 0 with relocations kept and packaged
 #    with a relocation table (mkreloc.py). The firmware copies it into
-#    RAM and patches it at load time. .data/.bss work on this target.
+#    RAM and patches it at load time. .data/.bss work on these targets.
 #  - march/mabi must match the firmware ABI of the chip, and the
 #    resulting binary only runs on the chip it was built for
 #  - Section GC + (optional) LTO
@@ -126,8 +126,13 @@ else ifeq ($(ESP_TARGET),esp32s3)
   ARCH_CFLAGS    :=
   ESP_TARGET_DEF := CONFIG_IDF_TARGET_ESP32S3
   USE_RVFP       := no    # hardware single-precision FPU
+else ifeq ($(ESP_TARGET),esp32)
+  LOAD_MODEL     := ram
+  ARCH_CFLAGS    :=
+  ESP_TARGET_DEF := CONFIG_IDF_TARGET_ESP32
+  USE_RVFP       := no    # hardware single-precision FPU
 else
-  $(error Unknown ESP_TARGET=$(ESP_TARGET); use esp32c3, esp32c6, esp32p4, esp32s31 or esp32s3)
+  $(error Unknown ESP_TARGET=$(ESP_TARGET); use esp32, esp32c3, esp32c6, esp32p4, esp32s31 or esp32s3)
 endif
 
 # Run 'make clean' when switching ESP_TARGET - objects are not
@@ -136,6 +141,8 @@ endif
 # ---- toolchain (override CROSS if needed) -----------------------------
 ifeq ($(ESP_TARGET),esp32s3)
 CROSS     ?= xtensa-esp32s3-elf-
+else ifeq ($(ESP_TARGET),esp32)
+CROSS     ?= xtensa-esp32-elf-
 else
 CROSS     ?= riscv32-esp-elf-
 endif
