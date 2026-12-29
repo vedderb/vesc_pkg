@@ -332,10 +332,11 @@ static int drive(void *arg, const foc_raw_sample_t *x) {
 	if (probe) {
 		if (v7) {
 			if (sample) {
-				hfi_sat_v7(s, cfg, sample);
+				hfi_sat_v7(s, d->fixture.cfg, sample);
 			}
-		} else if (!hfi_sat_v0(s, cfg, hfi_sat_clarke(sample[0], sample[1], sample[2]))) {
-			return FAIL(HFI_CAL_WEAK);
+		} else if (!hfi_sat_v0(s, d->fixture.cfg, hfi_sat_clarke(sample[0], sample[1], sample[2]))) {
+			// Start-up scans get quieter until they find nothing
+			return s->raw ? FAIL(HFI_CAL_WEAK) : FOC_RAW_DONE;
 		}
 		if (v7 && s->status == HFI_TRACKING) {
 			d->snr = s->snr;
@@ -367,7 +368,7 @@ static int drive(void *arg, const foc_raw_sample_t *x) {
 			// Under load the shunts need a longer V0 to settle.
 			float room = (open ? OPEN_SPAN(d) : .998f) * d->rd.span * v_bus;
 			room -= sqrtf(base.x * base.x + base.y * base.y);
-			hfi_sat_pulse_mod(s, cfg, &up, &down, room, 1.f, 1.f, base.x, base.y, cs, sn);
+			hfi_sat_pulse_mod(s, d->fixture.cfg, &up, &down, room, 1.f, 1.f, base.x, base.y, cs, sn);
 			if (!hfi_sat_active(s)) {
 				return FAIL(rd_limited(&d->rd, WHY_ROOM, room, 0.f));
 			}
@@ -505,7 +506,9 @@ static void run(data *d) {
 		d->fixture = (hfi_fixture_t){.state = &d->est, .cfg = &d->cfg, .execute = execute,
 				.bus = bus, .load = d->load, .volts = OPEN_BASE(d) * span * bus,
 				.carrier = (OPEN_SPAN(d) - OPEN_BASE(d)) * span * bus, .context = d,
-				.scratch = d->mem.scratch, .points = &d->points};
+				.scratch = d->mem.scratch, .points = &d->points,
+				// The firmware wants 32 counts of the current sensors, and the reference is rounded down
+				.least = 32.f * d->rd.info.amps_per_count + .1f};
 		if (d->op == OP_LC_HFI) {
 			d->adapt = d->open_tripped = false;
 			code = hfi_calibrate(&d->fixture, &d->found);
@@ -694,7 +697,7 @@ static lbm_value ext_result(lbm_value *args, lbm_uint argn) {
 	if (d->op == OP_LC_HFI) {
 		const hfi_cal_t *c = &d->found;
 		const float v[] = {d->op, d->code, c->invert, 100.f * c->bias, 100.f * c->floor, c->load,
-				d->cfg.current, 100.f * c->cross[0], 100.f * c->cross[1], 100.f * c->slot,
+				reference_current(d->fixture.reference), 100.f * c->cross[0], 100.f * c->cross[1], 100.f * c->slot,
 				RAD2DEG_f(d->angle), peak, d->snr, d->saliency, hfi_sat_span(c->bias, c->floor),
 				d->points.count, d->cfg.ld, d->cfg.lq, rd->bus, rd->why, rd->why_a, rd->why_b,
 				rd->why_c};
@@ -784,6 +787,6 @@ INIT_FUN(lib_info *info) {
 	VESC_IF->lbm_add_extension("ext-cal-state", ext_state);
 	VESC_IF->lbm_add_extension("ext-cal-result", ext_result);
 	VESC_IF->lbm_add_extension("ext-cal-point", ext_point);
-	d->thread = VESC_IF->spawn(thd, 3072, "Sat Detect", d);
+	d->thread = VESC_IF->spawn(thd, 3072, "Sensorless Setup", d);
 	return true;
 }

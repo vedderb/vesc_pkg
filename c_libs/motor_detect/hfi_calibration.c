@@ -77,6 +77,16 @@
 #define CAL_SLOT_SINE .3f
 // A later scan may be this far from where the rotor was pulled to.
 #define CAL_PLACE_NEAR .87f
+// A larger reference current than the iron needs to show its pole makes the start loud. Each one tried is this part
+// of the one before, with this many scans at each angle of the rotor.
+#define CAL_QUIETER .7f
+#define CAL_LEVELS 8
+#define CAL_REPEAT 3
+// The quietest one that works takes all of the voltage that a scan goes up to. Three above it the first try of a scan
+// has that voltage, and one more is the margin for hot magnets and a rotor that rolls.
+#define CAL_SPARE 4
+// Cosine of the angle that a start-up scan may be off the pole, from where the carrier pulls the estimate in
+#define CAL_FOUND .7f
 // Sum of squared flux steps that a point needs.
 #define CAL_MIN_STEPS 400.f
 // Saliency under load that needs no more d current, and the least
@@ -142,6 +152,56 @@ static bool scan(hfi_fixture_t *d) {
 	s->share = 1.f;
 	s->sweeps = CAL_SWEEPS;
 	return d->execute(d, scan_step, NULL) && s->status == HFI_TRACKING;
+}
+
+// Start-up scans with less and less reference current
+typedef struct {
+	hfi_settings_t cfg;
+	int count;
+	float angle[CAL_LEVELS * CAL_REPEAT];
+} cal_quiet_t;
+
+static hfi_drive_t quiet_step(hfi_fixture_t *d, void *pattern, int k) {
+	cal_quiet_t *o = pattern;
+	hfi_sat_t *s = d->state;
+	bool found = k && s->status == HFI_TRACKING;
+	if (found) {
+		o->angle[o->count++] = s->angle;
+	}
+	if (found || !k) {
+		if (o->count % CAL_REPEAT == 0) {
+			o->cfg.current *= CAL_QUIETER;
+			hfi_sat_defaults(&o->cfg, d->bus);
+		}
+		hfi_sat_init(s, &o->cfg, (hfi_cal_t){0});
+	}
+	bool end = o->count == CAL_LEVELS * CAL_REPEAT || o->cfg.current < d->least || k >= CAL_PERIODS_MAX;
+	return (hfi_drive_t){.mode = end ? HFI_END : HFI_PROBE};
+}
+
+static bool quiet_scans(hfi_fixture_t *d, cal_quiet_t *o) {
+	const hfi_settings_t *cfg = d->cfg;
+	*o = (cal_quiet_t){.cfg = *cfg};
+	if (CAL_QUIETER * cfg->current < d->least) {
+		return true;
+	}
+	d->cfg = &o->cfg;
+	bool done = d->execute(d, quiet_step, o);
+	d->cfg = cfg;
+	return done;
+}
+
+// Levels at which all scans have found the pole, if a pulse toward it draws more [0] or less [1] current
+static void quiet_add(const cal_quiet_t *o, float pole, int levels[2]) {
+	for (int i = 0; i < 2; i++) {
+		int n = 0;
+		while (n < o->count && (i ? -1.f : 1.f) * cosf(o->angle[n] - pole) > CAL_FOUND) {
+			n++;
+		}
+		if (n / CAL_REPEAT < levels[i]) {
+			levels[i] = n / CAL_REPEAT;
+		}
+	}
 }
 
 // Hold the angle of the estimator and turn the carrier through all
@@ -749,10 +809,12 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 			break;
 		}
 	}
+	cal_quiet_t scans;
+	int levels[2] = {CAL_LEVELS, CAL_LEVELS};
 	for (int i = 1; i < CAL_PLACES; i++) {
 		float next = angle + i * CAL_PLACE;
 		utils_norm_angle_rad_call(&next);
-		if (!pull(d, next + lead, &slid, &hold[i]) || !scan(d)) {
+		if (!pull(d, next + lead, &slid, &hold[i]) || !quiet_scans(d, &scans) || !scan(d)) {
 			return HFI_CAL_ABORTED;
 		}
 		bool other;
@@ -767,6 +829,7 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 		spread += s->pole * s->pole / (s->snr * s->snr + 1e-9f);
 		float floor = cal.floor;
 		pole = s->angle = next;
+		quiet_add(&scans, pole, levels);
 		cal_turn_t one = {0};
 		hfi_cal_result_t code = load(d, cal.bias, floor, north, &one, &weakest);
 		if (code == HFI_CAL_FIT) {
@@ -791,6 +854,10 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 		return HFI_CAL_AMBIGUOUS;
 	}
 	cal.invert = north < 0.f;
+	d->reference = d->cfg->current;
+	for (int i = CAL_SPARE; sum.count == CAL_PLACES && i < levels[cal.invert]; i++) {
+		d->reference *= CAL_QUIETER;
+	}
 	// Report the pole for the caller to compare with the rotor.
 	s->angle = pole;
 	if (d->points) {

@@ -1,4 +1,4 @@
-# Saturation Detection
+# Sensorless Setup
 
 Measures what LC-HFI, the saturated flux observer and the saturation model need, and plots the saturation that it found. The motor stays on the bench with nothing on the shaft. Full Setup also detects the motor first, so that it sets up a motor from a default motor configuration.
 
@@ -130,3 +130,6 @@ Apply turns MTPA on when, with the measured model, it gives at least 1 % more to
 1. Scans the rotor with voltage pulses to find the saliency and the magnet pole.
 2. Pulls the rotor to known angles with current and scans again.
 3. Reverses the q current faster than the rotor can follow, at several currents, and measures how load turns the axis of largest response.
+4. Runs the scan that LC-HFI starts with at lower and lower currents, at four of the known angles. Reference Current becomes the smallest one that found the pole every time, with a margin of up to four times. That makes the start as quiet as the motor allows, also with a high motor current limit.
+
+Load Current is the largest current of step 3. It goes with the motor current limit, as the angle has to be right up to there.

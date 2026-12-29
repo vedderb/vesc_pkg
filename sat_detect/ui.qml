@@ -1217,8 +1217,8 @@ Item {
     }
 
     // ---------------------------------------------------------------------------------------------------------
-    // The saturation model of the firmware and its fit. The same in Standstill Saturation and Saturation
-    // Detection.
+    // The saturation model of the firmware and its fit. The same in Standstill Saturation and Sensorless
+    // Setup.
 
     /*
      * The saturation model, see foc_sat_update, in the currents x = id / I and y = iq / I and the fluxes over

@@ -8,7 +8,7 @@ import Vedder.vesc.utility 1.0
 
 // Not up to date: this package lags behind the other packages and the firmware, and still reads and writes the
 // saturation model of foc_sat_iq, foc_sat_ik and foc_sat_id, which firmware 8.00 replaced with the parameters of
-// the model that Standstill Saturation and Saturation Detection fit. Bring it up to date before it is used again.
+// the model that Standstill Saturation and Sensorless Setup fit. Bring it up to date before it is used again.
 Item {
     id: container
     anchors.fill: parent

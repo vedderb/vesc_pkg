@@ -1,7 +1,7 @@
 import QtQuick 2.15
 
 Item {
-    property string pkgName: "Saturation Detection"
+    property string pkgName: "Sensorless Setup"
     property string pkgDescriptionMd: "README.md"
     property string pkgLisp: "main.lisp"
     property string pkgQml: "ui.qml"
