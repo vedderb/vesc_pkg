@@ -19,7 +19,7 @@
 (def map-present nil)
 (def map-last-hud nil)
 (def map-retry-at nil)
-(def map-reload nil)
+(def map-hold nil)
 (def map-course-origin nil)
 (def map-course-time nil)
 (def map-course-heading nil)
@@ -276,10 +276,10 @@
         (map-open-directory "")))
 
 (defun page-map (force) {
-    (if map-reload {
-        (setq map-reload nil)
-        (map-leave)
-    })
+    ; Expires, as VESC Tool can disconnect during an upload
+    (var held (recent map-hold 10.0))
+    ; The map can not be closed while a render is running
+    (if (and held map-opened (eq (trap (nav-close)) '(exit-ok t))) (map-leave))
     (if (not map-frame) (setq map-frame (dashboard-page-buffer)))
     (if (not map-cache)
         (setq map-cache (img-buffer dm-pool 'rgb565 (+ 480 (* map-margin 2)) (+ 271 (* map-margin 2)))))
@@ -291,15 +291,17 @@
         (setq map-pack-hud (img-buffer dm-pool 'indexed16 82 82))
     })
     (var hud-changed (map-update-hud force))
-    (if (and (not map-opened) (or (not map-retry-at) (> (secs-since map-retry-at) 4.0))) {
+    (if (and (not map-opened) (not held) (or (not map-retry-at) (> (secs-since map-retry-at) 4.0))) {
         (setq map-retry-at (systime))
-        (var opened (trap (map-open)))
+        ; Set before the hold is checked again, so that the package page never sees the map as closed while it is opened
+        (setq map-opened t)
+        (var opened (trap (if (not (recent map-hold 10.0)) (map-open))))
         (setq map-opened (and (eq (first opened) 'exit-ok) (second opened)))
         (setq map-status (if (eq (first opened) 'exit-ok) "No .NVA map on card" "Map unavailable"))
         (setq force true)
     })
 
-    (if (not map-opened) (map-draw-status map-status (or force hud-changed)) {
+    (if (or held (not map-opened)) (map-draw-status (if held "Maps are being changed" map-status) (or force hud-changed)) {
         (var fix (map-fix))
         (var has-fix (if fix t nil))
         (if (not-eq has-fix map-has-fix) {

@@ -19,6 +19,10 @@ Item {
     property string mapPath: ""
     property string mapName: ""
     property bool uploading: false
+    // What to do when the display has closed its map
+    property var mapJob: null
+    // The display keeps its map closed while this is set
+    property bool holdingMap: false
 
     // Names of settings and the code that gives the values in use, in the same order. The code is sent to the
     // display and runs there, so that the package has none for this page. An answer has at most 299 characters.
@@ -120,8 +124,20 @@ Item {
         }
     }
 
+    function withMapClosed(job) {
+        mapStatus.text = "Waiting for the display"
+        mapJob = job
+        holdTimer.tries = 0
+        holdingMap = true
+    }
+
+    function releaseMap() {
+        mapJob = null
+        holdingMap = false
+        send("(setq map-hold nil)")
+    }
+
     function removeMap(name) {
-        send("(setq map-reload t)")
         // The display keeps the file of a stopped upload open. Writing it empty closes it, as
         // removing an open file can damage the file system.
         mCommands.fileBlockWrite("NAV/" + name, new ArrayBuffer(0))
@@ -136,16 +152,19 @@ Item {
             return
         }
 
+        withMapClosed(() => writeMap(data))
+    }
+
+    function writeMap(data) {
         uploading = true
         mapStatus.text = "Starting"
-        send("(setq map-reload t)")
         mCommands.fileBlockMkdir("NAV")
         var ok = mCommands.fileBlockWrite("NAV/" + mapName, data)
         var canceled = mCommands.fileBlockDidCancel()
         if (!ok) {
             removeMap(mapName)
         }
-        send("(setq map-reload t)")
+        releaseMap()
         uploading = false
         mapStatus.text = ok ? mapName + " is on the display" : (canceled ? "Upload canceled" : "Upload failed")
         listMaps()
@@ -173,11 +192,34 @@ Item {
         }
     }
 
+    Timer {
+        id: holdTimer
+        property int tries: 0
+        interval: mapJob ? 250 : 2000
+        running: holdingMap
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: {
+            if (mapJob && ++tries > 20) {
+                releaseMap()
+                mapStatus.text = "The display does not answer"
+                return
+            }
+            // Leaving the map page does not close the map while a render is running, so close it here too
+            send("(progn (setq map-hold (systime)) (send-data (to-str 'dash35s-map (if (or map-opened (not (nav-close))) 1 0))))")
+        }
+    }
+
     Connections {
         target: mCommands
 
         function onCustomAppDataReceived(data) {
             var res = data.toString().replace(/[()\0]/g, "").split(" ")
+            if (res[0] === "dash35s-map" && res[1] === "0" && mapJob) {
+                // Later, as the job waits for more data from the display
+                Qt.callLater(mapJob)
+                mapJob = null
+            }
             if (res[0] !== "dash35s" || parseInt(res[1]) !== changes) {
                 return
             }
@@ -620,7 +662,7 @@ Item {
 
                         Button {
                             text: "Choose..."
-                            enabled: !uploading
+                            enabled: !holdingMap
                             onClicked: {
                                 if (Utility.requestFilePermission()) {
                                     mapDialog.open()
@@ -653,7 +695,7 @@ Item {
                         Layout.rightMargin: 12
                         text: uploading ? "Cancel" : "Upload"
                         highlighted: !uploading
-                        enabled: mapPath !== ""
+                        enabled: mapPath !== "" && (uploading || !holdingMap)
                         onClicked: uploading ? mCommands.fileBlockCancel() : uploadMap()
                     }
                 }
@@ -676,11 +718,12 @@ Item {
                             Button {
                                 text: "Delete"
                                 flat: true
-                                enabled: !uploading
-                                onClicked: {
+                                enabled: !holdingMap
+                                onClicked: withMapClosed(() => {
                                     mapStatus.text = removeMap(name) ? "" : "Could not delete " + name
+                                    releaseMap()
                                     listMaps()
-                                }
+                                })
                             }
                         }
                     }
