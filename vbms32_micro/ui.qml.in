@@ -135,7 +135,8 @@ Item {
         }
 
         function onCustomAppDataReceived(data) {
-            var str = data.toString()
+            // The 0 that ends the text would make the last number NaN
+            var str = data.toString().replace("\0", "")
 
             if (str.startsWith("settings")) {
                 var tokens = str.split(" ")

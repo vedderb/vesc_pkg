@@ -90,7 +90,8 @@ Item {
     Connections {
         target: mCommands
         function onCustomAppDataReceived(data) {
-            var str = data.toString()
+            // The 0 that ends the text would make the last number NaN
+            var str = data.toString().replace("\0", "")
             var t = str.split(" ")
             if (t[0] === "conf") {
                 pStart.value = Number(t[1])

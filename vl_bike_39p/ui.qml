@@ -15,6 +15,8 @@ Item {
 
     property string tabTitle: "VL Bike"
     property Commands mCommands: VescIf.commands()
+    // The CAN ID that this page was loaded from, or -1 without CAN forwarding
+    readonly property int device: currentDevice()
 
     // From the script, see send-status and send-settings
     property var status: null
@@ -45,9 +47,16 @@ Item {
     UiMetrics { id: metrics; item: bike }
     ParamEditors { id: editors }
 
+    function currentDevice() {
+        return mCommands.getSendCan() ? mCommands.getCanSendId() : -1
+    }
+
     function sendCode(str) {
-        // The script reads it as a string, which has to end with 0
-        mCommands.sendCustomAppData(str + "\0")
+        // VESC Tool needs a moment to close this page when another CAN device is selected
+        if (currentDevice() === device) {
+            // The script reads it as a string, which has to end with 0
+            mCommands.sendCustomAppData(str + "\0")
+        }
     }
 
     function saveSettings() {
@@ -119,7 +128,8 @@ Item {
         target: mCommands
 
         function onCustomAppDataReceived(data) {
-            var str = data.toString()
+            // The 0 that ends the text would make the last number NaN
+            var str = data.toString().replace("\0", "")
             var tokens = str.split(" ")
 
             if (tokens[0] === "status") {
