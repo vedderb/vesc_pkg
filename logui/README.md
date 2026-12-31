@@ -10,6 +10,7 @@ The following data can be selected for logging:
 
 * **GNSS Position**
 	- This relies on a GNSS receiver being connected to the logger. The log will not start until a valid position is available. That means if the log is started indoors or without a GNSS-receiver connected it will never start.
+	- The VESC Express starts looking for the receiver when such a log is started. To use the position without a log, for example to send it to other devices on the CAN-bus, run `(ublox-init)` in a script on the VESC Express.
 * **Local Values**
     - Such as input voltage, currents, ah and wh counters, speed , temperatures etc.
 * **CAN Values**
