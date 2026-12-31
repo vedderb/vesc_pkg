@@ -2,7 +2,28 @@
 
 VESC Dash35S UI
 
+## Package Page
+
+The page of this package in VESC Tool has all settings of the display, sets what a short, long and double press of each button does, and uploads and deletes maps.
+
+## Maps
+
+Maps are .NVA files, made from an OpenStreetMap extract with the scripts in main/navigation/map_builder of the VESC Express repository. Map data © OpenStreetMap contributors, ODbL.
+
 ## Changelog
+
+**Version 0.2 (2026-12-28)**
+
+* Fixed that + and - were swapped, and removed the setting to swap them
+* Clicks act at once instead of waiting for a double click
+* A single click of + and - zooms the map and steps through the cells
+* Fixed a crash when the selected ESC has never sent anything
+* The current limits are read from every ESC with the code server, not only with Dash ESC
+* Added a package page with all settings, button functions and map upload
+* Trip logs can have up to 10 Hz, and can be longer
+* Trip logs have the motor current, and the values of all ESCs and the BMS on the CAN-bus as in Log UI
+* Fixed that the display showed the pitch in radians, and that trip logs had the wrong unit for it
+* The second click of a double click has to come within 0.18 s
 
 **Version 0.1 (2026-12-12)**
 

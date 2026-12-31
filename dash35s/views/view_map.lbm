@@ -19,6 +19,7 @@
 (def map-present nil)
 (def map-last-hud nil)
 (def map-retry-at nil)
+(def map-reload nil)
 (def map-course-origin nil)
 (def map-course-time nil)
 (def map-course-heading nil)
@@ -275,6 +276,10 @@
         (map-open-directory "")))
 
 (defun page-map (force) {
+    (if map-reload {
+        (setq map-reload nil)
+        (map-leave)
+    })
     (if (not map-frame) (setq map-frame (dashboard-page-buffer)))
     (if (not map-cache)
         (setq map-cache (img-buffer dm-pool 'rgb565 (+ 480 (* map-margin 2)) (+ 271 (* map-margin 2)))))

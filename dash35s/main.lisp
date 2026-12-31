@@ -99,21 +99,24 @@
         ((= action 8) (comm-send-event 0))
         ((= action 9) (comm-send-event 2))))
 
-(defun btn-page-double (view idx)
+(defun btn-page-action (view idx)
     (if (or (= idx 1) (= idx 2))
         (cond
-            ((eq view page-map) 'map-zoom)
+            ((eq view page-map) map-change-zoom)
             ((and (eq view page-bms)
                 (> (bms-cell-count) bms-cells-per-group)
-                (< (get-bms-val 'bms-msg-age) 5.0)) 'bms-group))))
+                (< (get-bms-val 'bms-msg-age) 5.0)) bms-step-group))))
 
-(defun btn-short (idx)
+(defun btn-short (idx) {
+    (var view (ix pages page-now))
+    (var page-action (btn-page-action view idx))
     (cond
         ((= page-now page-num) (settings-menu-press idx))
-        ((and (eq (ix pages page-now) page-history) (or history-confirm (= idx 1) (= idx 2)))
+        ((and (eq view page-history) (or history-confirm (= idx 1) (= idx 2)))
             (history-input idx nil))
-        ((btn-page-double (ix pages page-now) idx) nil)
-        (t (btn-do-action (ix btn-actions-short idx)))))
+        (page-action (page-action (input-button-step idx)))
+        (t (btn-do-action (ix btn-actions-short idx))))
+})
 
 (defun btn-long (idx)
     (cond
@@ -215,6 +218,7 @@
 
     (event-register-handler (spawn event-handler))
     (event-enable 'event-can-sid)
+    (event-enable 'event-data-rx)
 
     (loopwhile-thd ("Stats" 200) t {
         (print "Starting stats-thread")

@@ -4,6 +4,8 @@ Item {
     property string pkgName: "Dash 35S"
     property string pkgDescriptionMd: "README_Disp-gen.md"
     property string pkgLisp: "main.lisp"
+    property string pkgQml: "ui.qml"
+    property bool pkgQmlIsFullscreen: false
     property string pkgOutput: "dash35s.vescpkg"
     property string icon: "icon.svg"
     property string iconLight: "icon_light.svg"

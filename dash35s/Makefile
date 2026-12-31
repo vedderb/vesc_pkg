@@ -2,7 +2,7 @@ VESC_TOOL ?= vesc_tool
 
 all: dash35s.vescpkg
 
-dash35s.vescpkg: pkgdesc.qml icon.svg icon_light.svg main.lisp config.lisp $(wildcard lib/*.lisp views/*.lbm assets/*.bin font/*.bin) README_Disp-gen.md version.lisp
+dash35s.vescpkg: pkgdesc.qml ui.qml icon.svg icon_light.svg main.lisp config.lisp $(wildcard lib/*.lisp views/*.lbm assets/*.bin font/*.bin) README_Disp-gen.md version.lisp
 	$(VESC_TOOL) --buildPkgFromDesc pkgdesc.qml --testPkgDesc 'custom:test' --testPkgDesc 'custom:Dash35S' --testPkgDesc 'vesc:test'
 
 VERSION=$(shell tr -d '\r\n' < version)

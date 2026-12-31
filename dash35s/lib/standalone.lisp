@@ -11,7 +11,7 @@
     (if (> settings-esc-id 0) settings-esc-id {
         (var best -1)
         (loopforeach id (can-list-devs)
-            (if (and (< (can-msg-age id 1) 2.0) (or (< best 0) (< id best)))
+            (if (and (esc-recent id) (or (< best 0) (< id best)))
                 (setq best id)))
         best
     }))
@@ -63,11 +63,11 @@
 
         (if standalone-active {
             (setq standalone-esc-id (standalone-pick-esc))
-            (if (and (>= standalone-esc-id 0) (< (can-msg-age standalone-esc-id 1) 2.0))
+            (if (and (>= standalone-esc-id 0) (esc-recent standalone-esc-id))
                 (standalone-sample standalone-esc-id))
         } (setq standalone-esc-id -1))
 
-        (sleep 0.1)
+        (sleep (rec-interval))
     }))
 
 @const-end

@@ -22,7 +22,7 @@
 (def settings-extra-labels '("Energy" "Trip logs" "Diagnostics" "Map" "Ride layout"))
 (def settings-log-labels '("Auto start" "Sampling" "Trips to keep" "Saved trips" "Free storage"))
 (def settings-system-labels '("Trip page" "Statistics page" "BMS page"
-    "Swap + / -" "Startup logo" "Reset display settings"))
+    "Startup logo" "Reset display settings"))
 
 (defun settings-open () {
     (setq settings-return-page page-now)
@@ -54,7 +54,7 @@
 (defun settings-esc-values () {
     (var dash-online (controller-dash-online))
     (var direct-online (and standalone-active (>= standalone-esc-id 0)
-        (< (can-msg-age standalone-esc-id 1) 2.0)))
+        (esc-recent standalone-esc-id)))
     (var detected (cond
         (direct-online standalone-esc-id)
         ((and dash-online (controller-current-limits)) controller-id)
@@ -69,7 +69,6 @@
     (append
         (map (fn (bit) (if (= (bitwise-and settings-page-mask bit) 0) "Off" "On")) '(2 4 8))
         (list
-            (if settings-swap-plus-minus "On" "Off")
             (if settings-splash "On" "Off")
             (if (eq settings-reset-state 'done) "Defaults restored" "Open"))))
 
@@ -162,9 +161,8 @@
                     (var mask (bitwise-xor settings-page-mask (shl 2 row)))
                     (settings-set 'page-mask (if (= mask 0) 1 mask))
                 })
-                ((= row 3) (settings-set 'swap-plus-minus (if settings-swap-plus-minus 0 1)))
-                ((= row 4) (settings-set 'splash-en (if settings-splash 0 1)))
-                ((and (= row 5) (> step 0)) (setq settings-reset-state 'confirm))))
+                ((= row 3) (settings-set 'splash-en (if settings-splash 0 1)))
+                ((and (= row 4) (> step 0)) (setq settings-reset-state 'confirm))))
         ((= settings-section 6)
             (cond
                 ((< row (length settings-extra-bits))
@@ -174,7 +172,11 @@
         ((= settings-section 5)
             (cond
                 ((= row 0) (settings-set 'local-auto (if (> step 0) 1 0)))
-                ((= row 1) (settings-set 'local-hz (clamp (+ settings-log-hz step) 1 5)))
+                ((= row 1) {
+                    (var rates (if (> step 0) '(1 2 5 10) '(10 5 2 1)))
+                    (var next (first (filter (fn (r) (> (* step r) (* step settings-log-hz))) rates)))
+                    (if next (settings-set 'local-hz next))
+                })
                 ((= row 2) (settings-set 'local-keep (clamp (+ settings-log-keep step) 1 32)))))
         ((= settings-section 7) (settings-change-alert row step))
         ((< row setting-num) {

@@ -19,14 +19,18 @@
 })
 
 (defun controller-read-limits (id) {
+    ; Runs on the ESC, where only the firmware functions are sure to exist. Has to fit in one request,
+    ; see controller-call.
     (var limits (controller-call id 'dash35s-pack
-        '(let (
-                (draw (conf-get 'l-in-current-max))
-                (regen (conf-get 'l-in-current-min)))
-            (if (has-dual-motors)
-                (list (+ draw (run-m2 (conf-get 'l-in-current-max)))
-                    (+ regen (run-m2 (conf-get 'l-in-current-min))))
-                (list draw regen)))))
+        '(atomic
+            (var total (fn (name) {
+                (var sum (conf-get name))
+                (select-motor 2)
+                (if (= (get-selected-motor) 2) (setq sum (+ sum (conf-get name))))
+                (select-motor 1)
+                sum
+            }))
+            (list (total 'l-in-current-max) (total 'l-in-current-min)))))
     (if (and (list? limits) (= (length limits) 2)
         (number? (first limits)) (number? (second limits))
         (>= (first limits) 0) (<= (second limits) 0))
@@ -80,7 +84,7 @@
 
         (var id controller-id)
         (if (and (>= id 0)
-            (or dash-online (< (can-msg-age id 1) 2.0))
+            (or dash-online (esc-recent id))
             (or (not limits-at) (> (secs-since limits-at) 5.0))) {
             (setq limits-at (systime))
             (var limits (controller-read-limits id))

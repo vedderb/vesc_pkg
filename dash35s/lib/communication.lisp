@@ -16,6 +16,11 @@
 (def rx-clock-at nil)
 
 (defun recent (ts limit) (and ts (< (secs-since ts) limit)))
+
+(defun esc-recent (id) {
+    (var age (can-msg-age id 1))
+    (and age (< age 2.0))
+})
 (defun sid-live (id) (recent (ix rx-stamps (- id 20)) 1.0))
 (defun esc-live () (recent stats-speed-at 0.6))
 (defun speed-live () (or (number? gps-kmh) (esc-live)))
@@ -197,6 +202,8 @@
 (defun event-handler ()
     (loopwhile t
         (recv
+            ; From the package page
+            ((event-data-rx . (? data)) (trap (eval (read data))))
             ((event-can-sid . ((? id) . (? data))) (trap (proc-sid id data)))
             (_ nil))))
 

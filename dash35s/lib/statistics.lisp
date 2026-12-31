@@ -215,7 +215,7 @@
         ((= i 14) stats-battery-ah)
         ((= i 15) stats-amps-max)
         ((= i 16) (u-speed stats-kmh-max))
-        (t stats-angle-pitch)))
+        (t (rad2deg stats-angle-pitch))))
 
 (defun slot-unit (i)
     (cond

@@ -17,8 +17,6 @@
 (def btn-actions-short (list 1 4 5 6))
 (def btn-actions-long (list 3 8 0 7))
 (def btn-actions-double (list 0 0 0 0))
-(def settings-reverse-buttons false)
-(def settings-swap-plus-minus config-swap-plus-minus)
 
 (def settings-esc-mode config-esc-mode)
 (def settings-esc-id config-esc-id)
@@ -113,7 +111,6 @@
     (btn1-double . (82 i))
     (btn2-double . (83 i))
     (btn3-double . (84 i))
-    (ui-button-reverse . (85 i))
     (ui-theme . (86 i))
     (ui-slot-order . (87 i))
     (col-bg . (90 i))
@@ -126,7 +123,6 @@
     (extra-mask . (98 i))
     (map-page . (99 i))
     (focus-ride . (100 i))
-    (swap-plus-minus . (101 i))
     (ui-accent . (102 i))
     (gnss-enabled . (103 i))
     (gps-speed . (104 i))
@@ -200,8 +196,6 @@
     (setq btn-actions-short (map read-action '(btn0-short btn1-short btn2-short btn3-short)))
     (setq btn-actions-long (map read-action '(btn0-long btn1-long btn2-long btn3-long)))
     (setq btn-actions-double (map read-action '(btn0-double btn1-double btn2-double btn3-double)))
-    (setq settings-reverse-buttons (setting-flag 'ui-button-reverse false))
-    (setq settings-swap-plus-minus (setting-flag 'swap-plus-minus config-swap-plus-minus))
 
     (setq settings-esc-mode (setting-clamp (read-setting 'esc-mode) 0 2 config-esc-mode))
     (setq settings-esc-id (setting-clamp (read-setting 'esc-id) 0 253 config-esc-id))
@@ -210,7 +204,7 @@
     (setq settings-extra-mask (bitwise-and 13 (setting-clamp (read-setting 'extra-mask) 0 15 13)))
     (setq settings-map-page (setting-flag 'map-page true))
     (setq settings-log-auto (setting-flag 'local-auto config-log-auto))
-    (setq settings-log-hz (setting-clamp (read-setting 'local-hz) 1 5 config-log-hz))
+    (setq settings-log-hz (setting-clamp (read-setting 'local-hz) 1 10 config-log-hz))
     (setq settings-log-keep (setting-clamp (read-setting 'local-keep) 1 32 config-log-keep))
     (setq settings-splash (setting-flag 'splash-en config-splash))
     (setq color-theme (setting-clamp (read-setting 'ui-theme) 0 1 config-theme))
@@ -345,10 +339,9 @@
         (write-setting (ix '(slot-max-0 slot-max-1 slot-max-2 slot-max-3) i) 100.0)
     })
 
-    (loopforeach name '(btn0-double btn1-double btn2-double btn3-double ui-button-reverse)
+    (loopforeach name '(btn0-double btn1-double btn2-double btn3-double)
         (write-setting name 0))
     (write-setting 'btn-middle-version 1)
-    (write-setting 'swap-plus-minus (if config-swap-plus-minus 1 0))
     (write-setting 'focus-ride (if config-focus-ride 1 0))
     (write-setting 'extra-mask 13)
     (write-setting 'map-page 1)
@@ -361,7 +354,7 @@
 
 (if (not-eq (read-setting 'ver-code) settings-version) (restore-settings))
 
-(loopforeach name '(btn0-double btn1-double btn2-double btn3-double ui-button-reverse)
+(loopforeach name '(btn0-double btn1-double btn2-double btn3-double)
     (if (eq (read-setting name) nil) (write-setting name 0)))
 
 (if (not-eq (read-setting 'btn-middle-version) 1i32) {

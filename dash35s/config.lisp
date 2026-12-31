@@ -8,7 +8,6 @@
 (def config-splash true)
 (def config-focus-ride false)
 (def config-slots '(2 10 9 15))
-(def config-swap-plus-minus false)
 
 (def config-esc-mode 0)
 (def config-esc-id 0)

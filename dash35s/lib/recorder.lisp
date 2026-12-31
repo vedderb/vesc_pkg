@@ -18,6 +18,8 @@
 (def rec-peak 0.0)
 (def rec-last-check nil)
 (def rec-preview nil)
+(def rec-escs nil)
+(def rec-bms nil)
 
 @const-start
 
@@ -44,14 +46,52 @@
     ("temp_fet" "ESC temperature" "degC" 1)
     ("temp_motor" "Motor temperature" "degC" 1)
     ("trip_vesc" "Trip VESC" "m" 2)
-    ("pitch" "Pitch" "deg" 2)
+    ("pitch" "Pitch" "rad" 2)
     ("gnss_lat" "Latitude" "deg" 7)
     ("gnss_lon" "Longitude" "deg" 7)
     ("gnss_alt" "Altitude" "m" 2)
     ("gnss_h_acc" "H. Accuracy GNSS" "m" 2)
     ("gnss_h_vel" "H. Speed GNSS" "km/h" 2)
     ("t_day_pos" "Time GNSS" "s" 3)
+    ("Current" "Motor current" "A" 1)
+    ("Current In" "Battery current" "A" 2)
+    ("Duty" "Duty" "" 3)
 ))
+
+; These have the same keys as in Log UI
+(def rec-esc-fields '(
+    ("V%d Current" "A")
+    ("V%d Current In" "A")
+    ("V%d Duty" "")
+    ("V%d RPM" "")
+    ("V%d Temp Fet" "degC")
+    ("V%d Temp Motor" "degC")
+    ("V%d ADC1" "V")
+    ("V%d ADC2" "V")
+    ("V%d Input Voltage" "V")
+))
+
+(defun rec-esc-values (id)
+    (list (canget-current id) (canget-current-in id) (canget-duty id) (canget-rpm id)
+        (canget-temp-fet id) (canget-temp-motor id) (canget-adc id 0) (canget-adc id 1) (canget-vin id)))
+
+(defun rec-bms-fields () (append
+    '(("bms_v_tot" "BMS Voltage" "V" 2) ("bms_i_in_ic" "BMS Current" "A" 2) ("bms_soc" "BMS SOC" "%" 2)
+        ("bms_hum" "BMS Hum" "%" 2) ("bms_temp_hum" "BMS Temp Hum" "degC" 2))
+    (map (fn (i) { (var key (str-from-n (+ i 1) "BMS_C%d")) (list key key "V" 3) }) (range (first rec-bms)))
+    (map (fn (i) { (var key (str-from-n (+ i 1) "BMS_T%d")) (list key key "degC" 3) }) (range (second rec-bms)))))
+
+(defun rec-bms-values () (append
+    (list (get-bms-val 'bms-v-tot) (get-bms-val 'bms-i-in-ic) (* (get-bms-val 'bms-soc) 100.0)
+        (get-bms-val 'bms-hum) (get-bms-val 'bms-temp-hum))
+    (map (fn (i) (get-bms-val 'bms-v-cell i)) (range (first rec-bms)))
+    (map (fn (i) (get-bms-val 'bms-temps-adc i)) (range (second rec-bms)))))
+
+(defun rec-bms-live () (< (get-bms-val 'bms-msg-age) 5.0))
+
+; Faster than the log, so that nearly every row gets new values
+(defun rec-interval ()
+    (if rec-running (clamp (/ 0.6 rec-rate) 0.0 0.1) 0.1))
 
 (defun rec-close () {
     (var file rec-file)
@@ -66,10 +106,11 @@
 })
 
 (defun rec-read-row () {
-    (var line (f-readline rec-file 512))
+    (var line (f-readline rec-file 1536))
     (if (and line (> (str-len line) 0) (= (bufget-u8 line (- (str-len line) 1)) 10)) {
         (var row (str-split line ";"))
-        (if (and (= (length row) (+ (length rec-fields) 1))
+        ; What trips from version 0.1 have
+        (if (and (>= (length row) 29)
             (> (str-len (first row)) 0) (> (str-len (ix row 7)) 0)) row)
     })
 })
@@ -78,12 +119,12 @@
     (var size (f-size path))
     (var result nil)
     (if (and size (> size 0) (setq rec-file (f-open path "rb"))) {
-        (var header (f-readline rec-file 1536))
+        (var header (f-readline rec-file 6144))
         (var start (f-tell rec-file))
         (if (and header (= (str-find header "dash35s_id:Trip ID::0:0:0;") 0)
             (>= (str-find header ";t_day:Time:s:3:0:1") 0)) {
-            (if (and (> size (+ start 1024)) (f-seek rec-file (- size 1024)))
-                (f-readline rec-file 512))
+            (if (and (> size (+ start 3072)) (f-seek rec-file (- size 3072)))
+                (f-readline rec-file 1536))
             (var last nil)
             (loopwhile (< (f-tell rec-file) size) {
                 (var pos (f-tell rec-file))
@@ -150,6 +191,16 @@
     (if (temps-live) (log-send-f32 -2 19 stats-temp-esc stats-temp-motor))
     (if (trip-live) (log-send-f32 -2 21 (* stats-km 1000.0)))
     (if (sid-live 21) (log-send-f32 -2 22 stats-angle-pitch))
+    (if (and (not standalone-active) (sid-live 23)) (log-send-f32 -2 29 stats-amps-now))
+    (if stats-pack-current (log-send-f32 -2 30 stats-pack-current))
+    (if (esc-live) (log-send-f32 -2 31 stats-duty))
+
+    (var i (length rec-fields))
+    (loopforeach id rec-escs {
+        (if (esc-recent id) (log-send-f32 -2 i (rec-esc-values id)))
+        (setq i (+ i (length rec-esc-fields)))
+    })
+    (if (and rec-bms (rec-bms-live)) (log-send-f32 -2 i (rec-bms-values)))
 
     (var fix (map-fix))
     (if fix {
@@ -166,8 +217,18 @@
 (defun rec-begin () {
     (rec-scan)
     (if (or (not rec-free) (< rec-free 16)) (exit-error 'low-space))
+    ; The log can have 120 fields
+    (setq rec-escs (take (filter esc-recent (can-list-devs)) 4))
+    (setq rec-bms (if (rec-bms-live)
+        (list (clamp (get-bms-val 'bms-cell-num) 0 32) (clamp (get-bms-val 'bms-temp-adc-num) 0 10))))
+    (var fields (append rec-fields
+        (foldl append nil (map (fn (id) (map (fn (field) {
+            (var key (str-from-n id (first field)))
+            (list key key (second field) 2)
+        }) rec-esc-fields)) rec-escs))
+        (if rec-bms (rec-bms-fields))))
     (var i 0)
-    (loopforeach field rec-fields {
+    (loopforeach field fields {
         (var (key name unit precision) field)
         (log-config-field -2 i key name unit precision (eq key "trip_vesc") (eq key "t_day_pos"))
         (setq i (+ i 1))
@@ -180,7 +241,7 @@
     (setq rec-origin (list (second stats-moving) stats-wh-local stats-regen-local
         (first stats-moving) stats-ah-local stats-ah-regen))
     (rec-send nil)
-    (log-start -2 (length rec-fields) rec-rate true false)
+    (log-start -2 (length fields) rec-rate true false)
     (setq rec-running true)
     (setq rec-show-saved nil)
     (setq rec-error nil)
@@ -213,10 +274,10 @@
     (if rec-file {
         (var next start)
         (looprange i 0 48 {
-            (var pos (+ start (/ (* i bytes) 48)))
+            (var pos (+ start (* i (/ bytes 48))))
             (if (> pos next) {
                 (f-seek rec-file pos)
-                (f-readline rec-file 512)
+                (f-readline rec-file 1536)
             })
             (var row (rec-read-row))
             (setq next (f-tell rec-file))
@@ -254,7 +315,7 @@
     (cond
         ((and rec-running (or
             (eq command 'stop)
-            (>= (* rec-rate (secs-since rec-started)) 32768)
+            (>= (* rec-rate (secs-since rec-started)) 262144)
             (and settings-log-auto (> (secs-since rec-last-motion) 60.0)))) {
             (setq rec-hold (eq command 'stop))
             (rec-end)
@@ -298,7 +359,7 @@
         (match (trap (rec-step))
             ((exit-error (? reason)) (rec-failed reason))
             (_ nil))
-        (sleep 0.1)
+        (sleep (rec-interval))
     })
 })
 
