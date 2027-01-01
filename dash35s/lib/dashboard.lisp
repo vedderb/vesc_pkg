@@ -295,7 +295,7 @@
 
 (defun settings-apply-pages () {
     (var in-menu (and pages (= page-now page-num)))
-    (var return-view (if in-menu (ix pages settings-return-page)))
+    (var view (ix pages (if in-menu settings-return-page page-now)))
     (var available (list page-ride page-trip page-statistics page-bms))
     (var enabled nil)
 
@@ -310,16 +310,17 @@
         (if (!= 0 (bitwise-and settings-extra-mask (ix settings-extra-bits i)))
             (setq enabled (append enabled (list (ix extras i))))))
 
-    (setq page-num (length enabled))
-    (setq pages (append enabled (list page-settings)))
-    (cond
-        (in-menu {
-            (setq settings-return-page 0)
-            (looprange i 0 page-num
-                (if (eq return-view (ix pages i)) (setq settings-return-page i)))
-            (setq page-now page-num)
-        })
-        ((> page-now page-num) (setq page-now 0)))
+    (var count (length enabled))
+    (var with-settings (append enabled (list page-settings)))
+    (var page 0)
+    (looprange i 0 count
+        (if (eq view (ix enabled i)) (setq page i)))
+    ; The other threads use these together
+    (atomic
+        (setq page-num count)
+        (setq pages with-settings)
+        (setq page-now (if in-menu count page))
+        (if in-menu (setq settings-return-page page)))
 })
 
 (defun dashboard-thread () {
@@ -351,7 +352,9 @@
         (var selection (if is-settings settings-row))
         (var tab-changed (and is-settings (not view-changed) (not-eq tab previous-tab)))
         (var selection-changed (and is-settings (not-eq selection previous-selection)))
-        (var background-changed (not-eq color-bg previous-background))
+        ; Another thread can change color-bg while a frame is drawn, which has to be seen in the next one
+        (var background color-bg)
+        (var background-changed (not-eq background previous-background))
         (var header-restored (and (eq previous-view page-settings) (not is-settings)))
         (var redraw-header (or view-force-static background-changed header-restored (not state-last)))
         (var banner (dashboard-message))
@@ -411,7 +414,7 @@
         (setq previous-page page)
         (setq previous-tab tab)
         (setq previous-selection selection)
-        (setq previous-background color-bg)
+        (setq previous-background background)
         (setq previous-banner banner)
         (sleep (cond
             ((or dashboard-slide (and is-settings settings-focus-at)) 0.018)

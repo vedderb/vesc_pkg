@@ -16,7 +16,7 @@
 
 (def btn-actions-short (list 1 4 5 6))
 (def btn-actions-long (list 3 8 0 7))
-(def btn-actions-double (list 0 0 0 0))
+(def btn-actions-double (list 2 0 0 0))
 
 (def settings-esc-mode config-esc-mode)
 (def settings-esc-id config-esc-id)
@@ -188,7 +188,7 @@
     (setq settings-motor-hot (setting-clamp (read-setting 'motor-hot) 0.0 200.0 config-motor-hot))
     (setq settings-bl-bright (setting-clamp (read-setting 'bl-bright) 1 100 bl-lvl-bright))
     (setq settings-bl-dim (setting-clamp (read-setting 'bl-dim) 1 100 bl-lvl-dim))
-    (setq drive-mode-num (setting-clamp (read-setting 'drive-modes) 1 5 5))
+    (setq drive-mode-num (setting-clamp (read-setting 'drive-modes) 2 5 5))
     (setq settings-page-mask (setting-clamp (read-setting 'page-mask) 1 0xF 0xF))
     (setq settings-setting-mask (setting-clamp (read-setting 'setting-mask) 0 0x7FF 0xF))
 
@@ -224,7 +224,8 @@
     (setq settings-slot-maxs (map (fn (n) (setting-clamp (read-setting n) -1000.0 10000.0 100.0))
         '(slot-max-0 slot-max-1 slot-max-2 slot-max-3)))
 
-    (if (>= drive-mode drive-mode-num) (mode-set 0))
+    ; Neutral, as mode 0 is reverse
+    (if (>= drive-mode drive-mode-num) (mode-set 1))
 })
 
 (defun settings-slot-at (position)
@@ -339,8 +340,10 @@
         (write-setting (ix '(slot-max-0 slot-max-1 slot-max-2 slot-max-3) i) 100.0)
     })
 
-    (loopforeach name '(btn0-double btn1-double btn2-double btn3-double)
-        (write-setting name 0))
+    (write-setting 'btn0-double 2)
+    (write-setting 'btn1-double 0)
+    (write-setting 'btn2-double 0)
+    (write-setting 'btn3-double 0)
     (write-setting 'btn-middle-version 1)
     (write-setting 'focus-ride (if config-focus-ride 1 0))
     (write-setting 'extra-mask 13)

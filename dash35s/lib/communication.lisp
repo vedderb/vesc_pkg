@@ -67,7 +67,10 @@
     }))
 
 (defun expire-sources () {
-    (if (not (recent (ix rx-stamps 15) 5.0)) (setq battery-a-connected nil))
+    (if (not (recent (ix rx-stamps 15) 5.0)) {
+        (setq battery-a-connected nil)
+        (setq battery-a-charging nil) ; Keeps the display in neutral
+    })
     (if (not (recent (ix rx-stamps 16) 5.0)) (setq battery-b-connected nil))
     (if (not (recent rx-cruise-at 1.0)) (setq cruise-new-msg-rx nil))
     (if (not (recent rx-ambient-at 10.0)) (setq temp-ambient-rx nil))

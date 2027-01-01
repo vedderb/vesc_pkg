@@ -24,8 +24,7 @@
         ((= page-now page-num) (if (and (= index 0) (not-eq settings-reset-state 'confirm)) 'previous-tab))
         ((or (btn-page-action view index)
             (and (eq view page-history) (or history-confirm (= index 1) (= index 2)))) nil)
-        ((!= (ix btn-actions-double index) 0) (ix btn-actions-double index))
-        ((= (ix btn-actions-short index) 1) 2)))
+        ((!= (ix btn-actions-double index) 0) (ix btn-actions-double index))))
 
 (defun input-click (index elapsed pending) {
     (var previous (ix pending index))

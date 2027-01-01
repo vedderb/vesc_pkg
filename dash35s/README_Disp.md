@@ -24,6 +24,12 @@ Maps are .NVA files, made from an OpenStreetMap extract with the scripts in main
 * Trip logs have the motor current, and the values of all ESCs and the BMS on the CAN-bus as in Log UI
 * Fixed that the display showed the pitch in radians, and that trip logs had the wrong unit for it
 * The second click of a double click has to come within 0.18 s
+* A double press that is set to Nothing does nothing. It went to the previous page when the short press was Next page. The default double press of M is Previous page, and displays that are set up already keep Nothing until it is changed.
+* Fixed that the display changed page or opened the settings when pages were turned on or off
+* Fixed that GPS could not be selected as the speed source on the package page
+* Fewer drive modes than the selected one switches to neutral and not to reverse, and there are at least two
+* Fixed that the display stayed in neutral when the battery messages stopped while charging
+* Fixed that the header sometimes kept the old background when the theme was changed
 
 **Version 0.1 (2026-12-12)**
 

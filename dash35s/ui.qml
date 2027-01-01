@@ -519,7 +519,7 @@ Item {
 
                 Card {
                     BarSetting { text: "Layout"; name: "focus-ride"; options: ["Full", "Focus"] }
-                    NumberSetting { text: "Drive modes"; name: "drive-modes"; from: 1; to: 5 }
+                    NumberSetting { text: "Drive modes"; hint: "R and N count too"; name: "drive-modes"; from: 2; to: 5 }
 
                     Setting {
                         text: "Speed source"
@@ -529,9 +529,10 @@ Item {
                             background: InputBackground {}
                             model: ["ESC", "GPS preferred", "GNSS off"]
                             currentIndex: values["gnss-enabled"] === 0 ? 2 : values["gps-speed"] ?? -1
-                            onActivated: {
-                                change("gnss-enabled", currentIndex === 2 ? 0 : 1)
-                                change("gps-speed", currentIndex === 1 ? 1 : 0)
+                            // Not currentIndex, as the first change updates it
+                            onActivated: index => {
+                                change("gnss-enabled", index === 2 ? 0 : 1)
+                                change("gps-speed", index === 1 ? 1 : 0)
                             }
                         }
                     }
@@ -596,7 +597,7 @@ Item {
 
                 Hint {
                     text: "+ and - always zoom the map, step through the cells and the trip logs and change values in the settings. " +
-                          "A short press waits a moment when the button also has a double press. With Next page as the short press, a double press set to Nothing goes back one page."
+                          "A short press waits a moment when the button also has a double press."
                 }
 
                 Repeater {
