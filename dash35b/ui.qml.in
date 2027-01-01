@@ -766,7 +766,7 @@ Item {
 
                         SpinBox {
                             id: driveModes
-                            from: 1
+                            from: 2
                             to: 5
                             onValueModified: if (!loading) setSetting("drive-modes", value)
                         }

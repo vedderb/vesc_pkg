@@ -3,7 +3,7 @@
 VESC Dash35B UI for single horizontal display with 480x320 resolution and four buttons on a cable.
 
 **Note**  
-Version 2.4 goes with Dash ESC 2.4. The drive mode, the status banners and the logging button all need it.
+This version needs Dash ESC 2.4 or later. The drive mode, the status banners and the logging button all need it.
 
 ## Settings
 
@@ -43,6 +43,12 @@ The display shows a banner across the middle when the controller reports somethi
 **MOTOR CONFIG BAD** means the controller's stored motor parameters cannot describe a real motor, so it will not run at all. The controller suspends its drive profile by itself in that state so the motor can be detected again.
 
 ## Changelog
+
+**Version 2.5 (2027-01-01)**
+* Fewer drive modes than the selected one switches to neutral and not to reverse, and there are at least two
+* Fixed that the display changed page or opened the settings when pages were turned on or off
+* Fixed that the display stayed in neutral when the battery messages stopped while charging
+* Without Dash ESC the speed is shown in kERPM, as it was far too high before
 
 **Version 2.4 (2026-09-13)**
 * Drive mode follows the controller, so two displays always agree on it

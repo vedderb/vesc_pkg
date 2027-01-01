@@ -31,6 +31,7 @@
 (def cruise-control-speed 0.0)
 
 (def battery-a-charging false)
+(def battery-a-last 0) ; systime of the last battery message
 (def battery-a-chg-time 0)
 (def battery-a-connected false) ; Has received msg from BMS A
 

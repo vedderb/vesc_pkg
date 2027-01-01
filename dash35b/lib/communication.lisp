@@ -107,6 +107,7 @@
             })
             ((= id 35) {
                     (def stats-battery-soc (/ (bufget-i16 data 0) 1000.0))
+                    (setq battery-a-last (systime))
                     (def battery-a-charging (eq (bufget-u8 data 2) 1))
                     (def battery-a-chg-time (bufget-u16 data 3))
                     (def stats-battery-ah (/ (bufget-u16 data 5) 10.0))

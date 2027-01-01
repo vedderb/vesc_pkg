@@ -5,6 +5,7 @@ import Vedder.vesc.utility 1.0
 
 import Vedder.vesc.commands 1.0
 import Vedder.vesc.configparams 1.0
+import "qrc:/mobile"
 
 Item {
     id: mainItem
@@ -580,7 +581,7 @@ Item {
 
                         SpinBox {
                             id: driveModes
-                            from: 1
+                            from: 2
                             to: 5
                             onValueModified: if (!loading) setSetting("drive-modes", value)
                         }

@@ -179,7 +179,7 @@
 (defun settings-load () {
         (setq settings-units-metric (setting-flag 'units-metric config-metric-speeds))
         (setq settings-temps-metric (setting-flag 'temps-metric config-metric-temps))
-        (setq drive-mode-num (setting-clamp (read-setting 'drive-modes) 1 5 5))
+        (setq drive-mode-num (setting-clamp (read-setting 'drive-modes) 2 5 5))
         (setq settings-esc-mode (setting-clamp (read-setting 'esc-mode) 0 2 0))
         (setq settings-esc-id (setting-clamp (read-setting 'esc-id) 0 253 0))
         (setq btn-actions-short (map (fn (n) (setting-clamp (read-setting n) 0 10 0))
@@ -201,7 +201,8 @@
         ; back to the intended source rather than to slot 0.
         (setq settings-slots (map (fn (p) (setting-clamp (read-setting (first p)) 0 17 (second p)))
                 '((slot-0 2) (slot-1 6) (slot-2 7) (slot-3 15))))
-        (if (>= drive-mode drive-mode-num) (mode-set 0))
+        ; Neutral, as mode 0 is reverse
+        (if (>= drive-mode drive-mode-num) (mode-set 1))
 })
 
 ; True when an icon should be drawn.

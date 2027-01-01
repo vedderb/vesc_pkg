@@ -3,7 +3,7 @@
 VESC Labs Dash16 UI.
 
 **Note**  
-Version 2.4 goes with Dash ESC 2.4. The drive mode, the status banners and the logging button all need it.
+This version needs Dash ESC 2.4 or later. The drive mode, the status banners and the logging button all need it.
 
 **Note**  
 Button action numbers changed in 2.4 so that they match the other dashes. Existing button settings are converted when the package is installed, so buttons keep doing what they did.
@@ -52,6 +52,13 @@ The display shows a banner across the middle when the controller reports somethi
 **MOTOR CONFIG BAD** means the controller's stored motor parameters cannot describe a real motor, so it will not run at all. The controller suspends its drive profile by itself in that state so the motor can be detected again.
 
 ## Changelog
+
+**Version 2.5 (2027-01-01)**
+* Fewer drive modes than the selected one switches to neutral and not to reverse, and there are at least two
+* Fixed that the display changed page when pages were turned on or off
+* Fixed that the display stayed in neutral when the battery messages stopped while charging
+* Fixed that the package page did not load in VESC Tool, as an import was missing
+* Without Dash ESC the speed is shown in kERPM, as it was far too high before
 
 **Version 2.4 (2026-09-13)**
 * Logo shown at startup, can be turned off under Display

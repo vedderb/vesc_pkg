@@ -325,6 +325,8 @@
 
         (loopwhile-thd ("Worker" 150) t {
                 (if settings-redraw (trap (settings-apply-visual)))
+                ; Otherwise the display stays in neutral when the messages stop
+                (if (> (secs-since battery-a-last) 5.0) (setq battery-a-charging false))
                 (if battery-a-charging (mode-set 1)) ; Put in neutral when charging
                 (if kickstand-down (mode-set 1)) ; Put in neutral when kickstand is down
                 (sleep 0.1)

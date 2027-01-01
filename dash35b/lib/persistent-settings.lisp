@@ -204,7 +204,7 @@
         (setq settings-bl-bright (setting-clamp (read-setting 'bl-bright) 1 7 bl-lvl-bright))
         (setq settings-bl-dim (setting-clamp (read-setting 'bl-dim) 1 7 bl-lvl-dim))
         ; view_static labels only 0-4, dash_esc matches only 0-4.
-        (setq drive-mode-num (setting-clamp (read-setting 'drive-modes) 1 5 5))
+        (setq drive-mode-num (setting-clamp (read-setting 'drive-modes) 2 5 5))
         (setq settings-page-mask (setting-clamp (read-setting 'page-mask) 1 0xF 0xF))
         (setq settings-setting-mask (setting-clamp (read-setting 'setting-mask) 0 0x7FF 0xF))
 
@@ -231,7 +231,8 @@
         (setq settings-slot-maxs (map (fn (n) (setting-clamp (read-setting n) -1000.0 10000.0 100.0))
                 '(slot-max-0 slot-max-1 slot-max-2 slot-max-3)))
 
-        (if (>= drive-mode drive-mode-num) (mode-set 0))
+        ; Neutral, as mode 0 is reverse
+        (if (>= drive-mode drive-mode-num) (mode-set 1))
 })
 
 ; Rows from the mask, capped so none draw off the page.

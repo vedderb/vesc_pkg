@@ -469,6 +469,8 @@
 (def page-catalog (list page-5 page-1 page-2 page-3))
 
 (defun settings-apply-pages () {
+        (var in-settings (= page-now page-num))
+        (var view (ix pages page-now))
         (var sel nil)
         (looprange i 0 (length page-catalog)
             (if (!= 0 (bitwise-and settings-page-mask (shl 1 i)))
@@ -478,9 +480,16 @@
 
         (if (eq sel nil) (setq sel (list (ix page-catalog 0))))
 
-        (setq page-num (length sel))
-        (setq pages (append sel (list page-4)))
-        (if (> page-now page-num) (setq page-now 0))
+        (var count (length sel))
+        (var page 0)
+        (looprange i 0 count
+            (if (eq view (ix sel i)) (setq page i)))
+        (var with-settings (append sel (list page-4)))
+        ; The other threads use these together
+        (atomic
+            (setq page-num count)
+            (setq pages with-settings)
+            (setq page-now (if in-settings count page)))
 })
 
 (def pages (list page-5 page-1 page-2 page-3 page-4))
