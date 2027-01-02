@@ -147,8 +147,12 @@ Item {
     function uploadMap() {
         var data = Utility.readAllFromFile(mapPath)
         var head = new Uint8Array(data)
-        if (head.length < 12 || head[0] !== 0x4E || head[1] !== 0x56 || head[2] !== 0x41 || (head[3] !== 0 && head[3] !== 2)) {
+        if (head.length < 12 || head[0] !== 0x4E || head[1] !== 0x56 || head[2] !== 0x41) {
             mapStatus.text = "This is not an NVA map"
+            return
+        }
+        if (head[3] !== 2) {
+            mapStatus.text = "This map is for another version. Make it with the map_builder of this package."
             return
         }
 
@@ -206,7 +210,7 @@ Item {
                 return
             }
             // Leaving the map page does not close the map while a render is running, so close it here too
-            send("(progn (setq map-hold (systime)) (send-data (to-str 'dash35s-map (if (or map-opened (not (nav-close))) 1 0))))")
+            send("(progn (setq map-hold (systime)) (send-data (to-str 'dash35s-map (if (or map-opened (and map-lib-ok (not (ext-map-close)))) 1 0))))")
         }
     }
 

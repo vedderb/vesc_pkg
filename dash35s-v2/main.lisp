@@ -64,6 +64,8 @@
 (read-eval-program view-settings)
 (settings-apply-pages)
 
+(import "map_lib/map_esp32s31.bin" 'map-lib)
+
 (import "assets/sym_vesc_37x34.bin" 'img-vesc)
 (import "assets/vesclabs_260x80.bin" 'img-vesclabs)
 (import "assets/highbeam_32x24.bin" 'img-highbeam)
@@ -184,6 +186,8 @@
     (set-print-prefix "DISP-")
 
     (def init-complete nil)
+    ; First, as they are large and the memory gets fragmented later. Maps need firmware with files for native libraries.
+    (def map-lib-ok (eq (trap { (load-native-lib map-lib) (ext-map-init config-map-memory) }) '(exit-ok t)))
     (def dm-pool (dm-create 1536000))
     (def dm-io (dm-create 8192))
     (setq dashboard-frame (img-buffer dm-pool 'rgb565 480 320))

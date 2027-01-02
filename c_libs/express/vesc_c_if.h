@@ -98,6 +98,7 @@ typedef bool (*load_extension_fptr)(char*,extension_fptr);
 typedef void* lib_thread;
 typedef void* lib_mutex;
 typedef void* lib_semaphore;
+typedef void* lib_file;
 
 /*
  * Function pointer struct. Always add new function pointers to the end in
@@ -278,6 +279,21 @@ typedef struct {
 	int (*lbm_create_lisp_array)(lbm_value *value, lbm_uint num_elt);
 	const char* (*lbm_get_name_by_symbol)(lbm_uint sym);
 	bool (*lbm_dyn_lib_find)(const char *name, const char **code);
+	lbm_value (*lbm_bc_create)(const uint8_t *chunk, lbm_uint avail, bool has_offset,
+			bool is_const, const lbm_value *consts, lbm_uint nconsts);
+
+	// Arrays in constant memory are read-only, and writing to them crashes
+	bool (*lbm_is_byte_array_rw)(lbm_value val);
+
+	// Files, with the same paths and modes as f-open in LispBM. The firmware
+	// does not close them when the library is unloaded, so stop_fun has to.
+	lib_file (*file_open)(const char *path, const char *mode); // NULL on error
+	void (*file_close)(lib_file file);
+	size_t (*file_read)(lib_file file, void *data, size_t len);
+	size_t (*file_write)(lib_file file, const void *data, size_t len);
+	// whence: 0=start, 1=current position, 2=end. Returns the new position
+	// from the start, or -1 on error.
+	int32_t (*file_seek)(lib_file file, int32_t offset, int whence);
 } vesc_c_if;
 
 typedef struct {

@@ -8,9 +8,9 @@ The page of this package in VESC Tool has all settings of the display, sets what
 
 ## Maps
 
-Maps are .NVA files, made from an OpenStreetMap extract with the scripts in main/navigation/map_builder of the VESC Express repository. Map data © OpenStreetMap contributors, ODbL.
+Maps are .NVA files, made from an OpenStreetMap extract with the script in map_builder next to this package in the vesc_pkg repository. Map data © OpenStreetMap contributors, ODbL.
 
-Cycle paths and lakes need a map from the new map builder, and a firmware that can read it. Older maps still work, without them.
+The code that reads and draws them is in this package. It needs a firmware where native libraries can read files. Maps for the Dash 35S package do not work in this one, and the other way around.
 
 ## People Nearby
 
@@ -27,6 +27,7 @@ With **Share position** the display sends its position every second with ESP-NOW
 
 * Different lines on the map for motorways, large roads, small roads, cycle paths, footpaths, tracks and stairs
 * Lakes and wide rivers on the map
+* The package has the code that draws the map, so that it no longer depends on the version of the firmware
 * Share position: people nearby are shown on the map
 
 **Version 0.2 (2026-12-28)**

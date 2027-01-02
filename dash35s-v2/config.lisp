@@ -20,6 +20,8 @@
 (def config-map-dir "NAV")
 (def config-map-file nil)
 (def config-map-zoom 16)
+; For the index of the map file, the parts of the map around the position and the picture. Sweden needs 1.8 MB at most.
+(def config-map-memory 2000000)
 (def config-nearby false)
 
 (def config-log-auto false)
