@@ -8,9 +8,15 @@ The page of this package in VESC Tool has all settings of the display, sets what
 
 ## Maps
 
-Maps are .NVA files, made from an OpenStreetMap extract with the scripts in main/navigation/map_builder of the VESC Express repository. Map data © OpenStreetMap contributors, ODbL.
+Maps are .NVA files, made from an OpenStreetMap extract with the script in map_builder next to this package in the vesc_pkg repository. Map data © OpenStreetMap contributors, ODbL.
+
+The code that reads and draws them is in this package. It needs a firmware where native libraries can read files. Maps for the Dash 35S v2 package do not work in this one, and the other way around.
 
 ## Changelog
+
+**Version 0.3 (2027-01-02)**
+
+* The package has the code that draws the map, as it is no longer in the firmware. Maps look the same, and those that were made before still work.
 
 **Version 0.2 (2026-12-28)**
 

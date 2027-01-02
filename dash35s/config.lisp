@@ -20,6 +20,8 @@
 (def config-map-dir "NAV")
 (def config-map-file nil)
 (def config-map-zoom 16)
+; For the index of the map file, the parts of the map around the position and the picture
+(def config-map-memory 2000000)
 
 (def config-log-auto false)
 (def config-log-hz 1)

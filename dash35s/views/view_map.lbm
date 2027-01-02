@@ -60,7 +60,7 @@
     (setq map-zoom (clamp (+ map-zoom step) 14 18)))
 
 (defun map-leave () {
-    (if map-opened (trap (nav-close)))
+    (if map-opened (trap (ext-map-close)))
     (setq map-trail nil)
     (setq map-trail-painted nil)
     (setq map-trail-at nil)
@@ -236,7 +236,7 @@
 })
 
 (defun map-poll-render (has-fix force) {
-    (var result (trap (nav-render-ready map-cache)))
+    (var result (trap (ext-map-ready map-cache)))
     (var code (if (eq (first result) 'exit-ok) (second result) -1))
     (if (or (!= code 0) (> (secs-since (ix map-request 3)) 7.0)) {
         (setix map-request 4 nil)
@@ -251,7 +251,7 @@
 })
 
 (defun map-open-directory (dir) {
-    (var prefix (if (= (str-len dir) 0) "/sdcard/" (str-merge "/sdcard/" dir "/")))
+    (var prefix (if (= (str-len dir) 0) "" (str-merge dir "/")))
     (var offset 0)
     (var more true)
     (var opened nil)
@@ -264,14 +264,14 @@
             (var len (str-len name))
             (if (and (not opened) (not (second entry)) (> len 4) (!= (bufget-u8 name 0) 46)
                 (eq (str-to-lower (str-part name (- len 4))) ".nva"))
-                (setq opened (nav-open (str-merge prefix name))))
+                (setq opened (ext-map-open (str-merge prefix name))))
         })
     })
     opened
 })
 
 (defun map-open ()
-    (or (and config-map-file (nav-open config-map-file))
+    (or (and config-map-file (ext-map-open config-map-file))
         (and config-map-dir (> (str-len config-map-dir) 0) (map-open-directory config-map-dir))
         (map-open-directory "")))
 
@@ -279,7 +279,7 @@
     ; Expires, as VESC Tool can disconnect during an upload
     (var held (recent map-hold 10.0))
     ; The map can not be closed while a render is running
-    (if (and held map-opened (eq (trap (nav-close)) '(exit-ok t))) (map-leave))
+    (if (and held map-opened (eq (trap (ext-map-close)) '(exit-ok t))) (map-leave))
     (if (not map-frame) (setq map-frame (dashboard-page-buffer)))
     (if (not map-cache)
         (setq map-cache (img-buffer dm-pool 'rgb565 (+ 480 (* map-margin 2)) (+ 271 (* map-margin 2)))))
@@ -295,9 +295,12 @@
         (setq map-retry-at (systime))
         ; Set before the hold is checked again, so that the package page never sees the map as closed while it is opened
         (setq map-opened t)
-        (var opened (trap (if (not (recent map-hold 10.0)) (map-open))))
+        (var opened (trap (if (and map-lib-ok (not (recent map-hold 10.0))) (map-open))))
         (setq map-opened (and (eq (first opened) 'exit-ok) (second opened)))
-        (setq map-status (if (eq (first opened) 'exit-ok) "No .NVA map on card" "Map unavailable"))
+        (setq map-status (cond
+            ((not map-lib-ok) "The map needs a newer firmware")
+            ((eq (first opened) 'exit-ok) "No .NVA map for this version on the card")
+            (t "Map unavailable")))
         (setq force true)
     })
 
@@ -336,7 +339,7 @@
                     (or (not map-request) (> (secs-since (ix map-request 3)) 0.35))
                     (or (not map-cache-origin) far (!= map-zoom (ix map-cache-origin 2))
                         (not-eq colors-map map-palette-used))) {
-                    (var result (trap (nav-render-async map-cache (first fix) (second fix) map-zoom colors-map)))
+                    (var result (trap (ext-map-render map-cache (to-i32 (* (first fix) 1.0e7f64)) (to-i32 (* (second fix) 1.0e7f64)) map-zoom colors-map)))
                     (var accepted (and (eq (first result) 'exit-ok) (second result)))
                     (if accepted (setq map-palette-used colors-map))
                     (setq map-request (list (first fix) (second fix) map-zoom (systime) accepted has-fix))

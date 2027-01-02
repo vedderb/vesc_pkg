@@ -3,6 +3,8 @@
 /dash35s/README_Disp-gen.md
 /dash35s/map/
 /dash35s/version.lisp
+/dash35s/map_lib/*.d
+/dash35s/map_lib/map_esp32s31.*
 /dash35s-v2/README_Disp-gen.md
 /dash35s-v2/version.lisp
 /dash35s-v2/map_lib/*.d
