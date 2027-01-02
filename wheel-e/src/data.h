@@ -126,9 +126,29 @@ typedef struct {
     bool wheelie_throttle_locked;
     float wheelie_exit_step_size;
     IoButton wheelie_btn;
+    // Anti-loop (WHEELIE_MODE_ANTI_LOOP): filtered pitch rate used as the D-term that
+    // predicts where the pitch is heading, see anti_loop_mult() in main.c.
+    EMA anti_loop_rate;
+    // Last computed anti_loop_mult() result (1.0 = no effect, reset whenever anti-loop
+    // mode isn't selected); exposed via realtime data so the UI can tell when the
+    // limiter is actively fading/reversing throttle in STATE_THROTTLE.
+    float anti_loop_mult_value;
+
+    // Wheelie mode switch via the wheelie button (stationary only), see
+    // mode_switch_update() in main.c. The confirmation sound's own state lives in
+    // d->haptic_feedback (haptic_feedback_play_mode_switch()).
+    time_t mode_switch_timer;
+    uint8_t mode_switch_click_count;
+    bool mode_switch_hold_fired;
 
     // Cruise control
     IoButton cruise_btn;
+    // Cruise button: short press toggles cruise on release, holding it for the configured
+    // horn hold time sounds the motor horn until release (cruise_button_update() in main.c).
+    time_t cruise_btn_timer;
+    bool cruise_btn_hold_fired;
+    bool cruise_btn_toggle;
+    bool cruise_horn_on;
     float cruise_target_speed;
     float cruise_pid_i;
 

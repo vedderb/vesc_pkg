@@ -84,10 +84,11 @@ _Note: The upper two modes are similar to Antic behaviour and the latter is simi
 - Footpad thresholds should be set to 0 in config to bypass all footpad logic
 
 ### 4. Cruise control
-- Press the cruise button (connected to **RX pin**, active low, same wiring as the wheelie button) to enter cruise at the current speed
+- Briefly press the cruise button (toggles on release; connected to **RX pin**, active low, same wiring as the wheelie button) to enter cruise at the current speed
 - Entry requires `abs_erpm > 100`, so a press while stationary is ignored
 - A PI speed controller maintains that speed by adjusting motor current
-- Press the cruise button again, or touch the brake (any ADC2 input), to exit cruise and return to normal throttle
+- Briefly press the cruise button again, or touch the brake (any ADC2 input), to exit cruise and return to normal throttle
+- Holding the cruise button for `haptic.horn_hold_time` ms (1000 ms by default) plays an audible horn tone (`haptic.notification.frequency`, `haptic.horn_strength` V; 0 = off) until release, without toggling cruise
 - Cruise is only available from `STATE_THROTTLE` — it is impossible to enter cruise while in wheelie mode
 - The feature must be enabled via `cruise_enabled`; the RX pin is not configured when disabled
 
@@ -161,7 +162,7 @@ The current realtime-data protocol sends the internal state in bits 26-24 of `st
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `wheelie_enabled` | `bool` | true | Master on/off switch for wheelie mode. When false, entry (button or pitch-triggered) is blocked and an in-progress wheelie exits immediately back to `STATE_THROTTLE` |
+| `wheelie_enabled` | `WheelieMode` | Balance | Off: wheelie mode fully disabled, entry is blocked and an in-progress wheelie exits immediately back to `STATE_THROTTLE`. Balance: the classic wheelie assist (as above). Anti-loop: stays in `STATE_THROTTLE` at all times and fades/reverses throttle current as pitch nears `wheelie_target_pitch`, see **Anti-loop mode** below |
 | `wheelie_target_pitch` | `float` | 25° | Pitch angle the balance loop holds in wheelie mode |
 | `wheelie_entry_rate` | `float` | 0 °/s | Rate to ramp setpoint up to target on entry; 0 = instant; values 1–19 are clamped to 20 °/s minimum |
 | `wheelie_entry_rate_factor` | `float` | 0 °/s per km/h | Speed-dependent adjustment: effective entry rate = `wheelie_entry_rate + abs(speed_kmh) × factor`; clamped to 0 |
@@ -170,8 +171,12 @@ The current realtime-data protocol sends the internal state in bits 26-24 of `st
 | `wheelie_button_mode` | `WheelieButtonMode` | None | How the button on TX/SCL interacts with wheelie entry/exit |
 | `wheelie_throttle_angle` | `float` | 0° | Max angle added to `wheelie_target_pitch` at full throttle (`adc1_mapped`), scaled linearly; 0 = disabled; can be negative |
 | `cruise_enabled` | `bool` | false | Enables cruise control and configures RX pin as pull-up input |
-| `cruise_kp` | `float` | 2.0 A/(km/h) | Proportional gain for cruise PI controller |
-| `cruise_ki` | `float` | 0.5 A/(km/h·s) | Integral gain for cruise PI controller |
+| `cruise_kp` | `float` | 20.0 A/(km/h) | Proportional gain for cruise PI controller |
+| `cruise_ki` | `float` | 5.0 A/(km/h·s) | Integral gain for cruise PI controller |
+| `haptic.horn_strength` | `float` | 3 V | Audible (`foc_play_tone`) horn strength sounded after `haptic.horn_hold_time`, at `haptic.notification.frequency`; 0 = disabled. A short press toggles cruise on release |
+| `haptic.horn_hold_time` | `uint16` | 1000 ms | Cruise-button hold duration before the horn sounds instead of toggling cruise; configurable from 150 to 1500 ms |
+| `haptic.notification.frequency` | `uint16` | 400 Hz | Audible frequency of the mode-switch confirmation tone and the horn |
+| `haptic.notification.strength` | `float` | 3 V | Audible strength of the mode-switch confirmation tone; 0 = silent |
 | `throttle_current_deadband` | `float` | 1.0A | Current commands below this are suppressed to zero |
 | `throttle_brake_percent` | `float` | 50 % | Max brake force from ADC2 lever as % of motor config brake current limit |
 | `throttle_brake_ramp_time` | `float` | 0.2 s | Time to ramp ADC2 from 0 to full when lever is pressed; 0 = instant |
@@ -190,7 +195,7 @@ The current realtime-data protocol sends the internal state in bits 26-24 of `st
 | `can_forward_id` | `uint8_t` | 0 | CAN ID of the slave VESC to forward motor commands to; 0 = disabled |
 
 ### `src/conf/conf_default.h`
-- Added `CFG_DFLT_CRUISE_ENABLED` (0), `CFG_DFLT_CRUISE_KP` (2.0), `CFG_DFLT_CRUISE_KI` (0.5)
+- Added `CFG_DFLT_CRUISE_ENABLED` (0), `CFG_DFLT_CRUISE_KP` (20.0), `CFG_DFLT_CRUISE_KI` (5.0)
 
 ### `src/conf/confparser.c`
 - Serialization, deserialization, and defaults for `cruise_enabled`, `cruise_kp`, `cruise_ki` (inserted after `wheelie_button_mode`)
@@ -226,10 +231,14 @@ The current realtime-data protocol sends the internal state in bits 26-24 of `st
 - Added `float cruise_target_speed` — speed (km/h) captured when cruise was activated
 - Added `float cruise_pid_i` — running integral accumulator for cruise PI controller (amps)
 - Added `float wheelie_throttle_offset` — the runtime offset currently added to the wheelie setpoint by throttle twist (`wheelie_throttle_angle * adc1_mapped`); 0 when not wheelieing or when the throttle isn't twisted, exposed to the UI via realtime data
+- Added `EMA anti_loop_rate` — low-pass filtered `d->imu.pitch_rate`, used as the predictive D-term in `anti_loop_mult()` (anti-loop throttle mode)
+- Added `float anti_loop_mult_value` — last `anti_loop_mult()` result (1.0 outside `WHEELIE_MODE_ANTI_LOOP`), computed every `STATE_THROTTLE` tick and exposed via realtime data so the UI can show the orange setpoint indicator while the limiter is actively fading/reversing throttle
 
 ### `src/rt_data.h`
 - Added `S(throttle_val)` to the `RT_DATA_ITEMS` macro — sends `d->throttle_val` as a realtime data item to the UI
 - Added `S(wheelie_throttle_offset)` to the `RT_DATA_RUNTIME_ITEMS` macro — sends `d->wheelie_throttle_offset` as a realtime data item, only while `STATE_RUNNING` (reads as `NaN` otherwise, so the UI never shows a stale value)
+- Added `S(anti_loop_mult_value, "anti_loop_mult")` to the `RT_DATA_ITEMS` macro (always sent, unlike `setpoint` which is `RT_DATA_RUNTIME_ITEMS`/`STATE_RUNNING`-only) — lets the UI tell when `WHEELIE_MODE_ANTI_LOOP` is actively fading/reversing throttle in `STATE_THROTTLE`, where `setpoint` itself is never updated
+- Added `S(float_conf.wheelie_enabled, "wheelie_enabled")` to the `RT_DATA_ITEMS` macro — `wheelie_enabled` can now change on the device itself (the wheelie-button mode switch, see below) without any write coming from the UI, so the Bike tab's mode buttons read it live from here (at the 10Hz realtime rate) rather than from the cached config value, which would otherwise go stale until the next unrelated config write/reload
 
 ### `src/motor_control.h` / `src/motor_control.c`
 - Added `uint8_t can_forward_id` to `MotorControl` — stores the configured CAN ID from config
@@ -420,6 +429,33 @@ case STATE_THROTTLE: {
 
 **Current deadband:** Both throttle and brake current commands below `throttle_current_deadband` (default 1A) are suppressed to zero. This prevents residual ADC voltage on an unused input from producing a small but nonzero current command that would keep the motor energized.
 
+#### Anti-loop mode (`WHEELIE_MODE_ANTI_LOOP`)
+
+`wheelie_enabled` was changed from a `bool` to the `WheelieMode` enum (`WHEELIE_MODE_OFF` / `WHEELIE_MODE_BALANCE` / `WHEELIE_MODE_ANTI_LOOP`). `WHEELIE_MODE_BALANCE` is the original wheelie assist described above (entry calls `engage()` into `STATE_RUNNING`). `WHEELIE_MODE_ANTI_LOOP` never engages the balance loop; instead, entirely within `STATE_THROTTLE`, it multiplies the throttle-derived current by the (always computed, so `d->anti_loop_mult_value` is fresh for the UI) `anti_loop_mult()` result so a rider can't accelerate the bike into looping over backward:
+
+```c
+d->anti_loop_mult_value =
+    d->float_conf.wheelie_enabled == WHEELIE_MODE_ANTI_LOOP ? anti_loop_mult(d) : 1.0f;
+// ...
+} else if (d->throttle_val > 0) {
+    current = d->throttle_val * d->motor.current_max;
+    // ... soft speed limit fade ...
+    current *= d->anti_loop_mult_value;
+}
+```
+
+`anti_loop_mult()` reuses existing config (no new parameters beyond the `wheelie_enabled` mode itself): `wheelie_target_pitch` is the center of the band, and `startup_pitch_tolerance` (the same tolerance already used for wheelie auto-entry) is the up/down offset from it. The returned multiplier is 1.0 below `wheelie_target_pitch - startup_pitch_tolerance`, fades linearly to 0 at `wheelie_target_pitch + startup_pitch_tolerance`, and keeps fading to -1.0 (full reverse current) at `wheelie_target_pitch + 3 * startup_pitch_tolerance`. A negative multiplier turns `current` negative, which the existing deadband check below routes to `motor_control_request_brake_current()` automatically — no separate reverse-current path was needed. In addition, while the multiplier is negative and the brake lever is not active, `current` is overridden with `anti_loop_mult_value * (throttle_brake_percent / 100) * |motor.current_min|`, independent of the throttle position (like the stand-alone wheelie limiter's pull-down), so the pull-down still works if the rider lets off the throttle. It reuses the existing `throttle_brake_percent` as the maximum, so no new parameter is needed.
+
+The pitch value fed into this curve is `d->imu.balance_pitch` shifted ahead by a low-pass-filtered `d->imu.pitch_rate` (`d->anti_loop_rate`, configured at `ANTI_LOOP_RATE_LPF_CUTOFF` and applied with a fixed `ANTI_LOOP_RATE_LOOKAHEAD` lookahead, both internal constants in `main.c`), so a fast pitch-up rotation starts the fade earlier than a slow approach to the same angle — the same predictive-damping role the pitch-rate term plays in stand-alone wheelie-assist controllers.
+
+#### Wheelie mode switch via the wheelie button (`mode_switch_update()`)
+
+With `wheelie_button_mode` set to Down or Hold, the wheelie button can also switch `wheelie_enabled` directly while the bike is stationary (`abs_erpm < 100`) and riding normally (`STATE_THROTTLE`), without needing VESC Tool: double-click selects `WHEELIE_MODE_BALANCE`, triple-click selects `WHEELIE_MODE_ANTI_LOOP`, and a 1s (`MODE_SWITCH_HOLD_TIME`) press-and-hold switches back to `WHEELIE_MODE_OFF`. This is handled by `mode_switch_update()`, called once per main-loop tick right after `io_buttons_update()`.
+
+It's gated so it never competes with the button's existing wheelie entry/exit behavior: Hold-mode entry already requires `abs_erpm > 100`, and Down-mode exit only acts once a wheelie is already in progress (`STATE_RUNNING`) — neither can be true while this feature is eligible (stationary, `STATE_THROTTLE`). A click burst is counted on each button rising edge and finalized once the button has been released for `MODE_SWITCH_CLICK_WINDOW` (any count other than 2 or 3 is ignored); a hold is detected while the button is still down past `MODE_SWITCH_HOLD_TIME`, which immediately discards the in-progress click count so the eventual release can't also be mistaken for finishing a click burst. The change to `wheelie_enabled` is applied directly to `d->float_conf` and takes effect immediately (nothing else caches or depends on it); it is not persisted to EEPROM, so it reverts to the last value written from VESC Tool after a power cycle.
+
+Each switch is confirmed with an audible tone played through `foc_play_tone()` at `haptic.notification.frequency`/`haptic.notification.strength` (the vibrate setting is not used). This doesn't reuse the `STATE_RUNNING`-only duty/error alert state machine in `haptic_feedback.c`, which is built for continuously repeating alerts; instead `haptic_feedback.c`/`.h` has a small separate one-shot API on the same `HapticFeedback` struct (`mode_switch_tone_timer`/`mode_switch_tone_clicks_left`/`mode_switch_tone_sustained`/`mode_switch_tone_on`): `haptic_feedback_play_mode_switch()` (called from `mode_switch_update()`) starts it and `haptic_feedback_mode_switch_update()` (once per main-loop tick) plays it out: 2 short clicks for Balance, 3 for Anti-loop, or one longer tone for Off. Setting `haptic.notification.strength` to 0 silences it. The cruise horn uses `haptic_feedback_horn()` the same way, at `haptic.horn_strength`.
+
 #### New `STATE_CRUISE` case
 
 On a rising edge of the cruise button (from `STATE_THROTTLE`), `cruise_target_speed` is set to `motor.speed` (km/h) and the integrator is zeroed. Each loop iteration:
@@ -465,6 +501,10 @@ The PID setpoint itself is not an issue: `reset_runtime_vars()` seeds `setpoint`
 - Added `s_Throttle` and `s_Cruise` to the `pkgStateIsError` exclusion list — neither state is treated as a fault
 - Added `["throttle_val", ...]` to the realtime data item map — the combined throttle/brake value (-1 to +1) is plotted in the live data graph
 - Added `["wheelie_throttle_offset", ...]` to the realtime data item map — plotted in the "pitch" scaling group alongside `setpoint`
+- Added `["anti_loop_mult", ...]` to the realtime data item map — the Anti-loop throttle multiplier, not visible by default
+- The Bike tab's Balance/Anti-loop mode buttons (`wheelieAngleControl.wheelieMode`) read `state.rtData["wheelie_enabled"]` (falling back to the cached config value only before the first realtime packet) instead of only the config value, so they reflect the mode immediately after a wheelie-button mode switch on the bike — which changes `wheelie_enabled` on the device without the UI ever sending a config write, so nothing would otherwise tell the cached config value to refresh
+- Replaced the orange "setpoint" bike silhouette on the pitch HUD with a single ground line (`pitchSetpointGroundPath`), tangent to the back wheel and rotating around its center (same pivot the bike shapes already use) instead of redrawing the whole bike shape
+- The orange line now shows directly (a plain `wheelieMode || antiLoopHit` check in `onPaint`, not animated) while `WHEELIE_MODE_ANTI_LOOP` is actively fading/reversing throttle (`state.rtData["anti_loop_mult"] < 1.0`), not just while actually wheelieing (`state.pkgState === state.s_Running`); in the Anti-loop case there's no ramped setpoint to show, so the line is drawn at the configured `wheelie_target_pitch` instead. The "setpoint" readout texts still use the existing animated `runtimeOpacity` fade, now also triggered by the same `pitch.wheelieMode || pitch.antiLoopHit` condition.
 - Added `throttleGauge`: a dial widget in the HUD that reads `state.rtData["throttle_val"]` and displays throttle/brake percentage on a ±100% dial labelled "throttle"
 - `throttleGauge` switches modes while in wheelie mode (`state.pkgState === state.s_Running`): the dial shows `state.rtData["wheelie_throttle_offset"]` on a fixed ±10° scale (matching the `wheelie_throttle_angle` setting bounds) instead of the throttle percentage, reading 0° when the throttle isn't twisted, and the label changes from "throttle" to "angle mode"
 - Rebranded user-facing text from "Refloat" / "board" to "Wheel-E" / "bike" (page name, dialogs, enable/disable buttons, backup labels, log prefixes)
@@ -516,8 +556,8 @@ When deploying on a bike, set the following in the VESC Tool UI:
 |Wheel-E Cfg → Startup → Tolerances | Startup Pitch Axis Angle Tolerance (`startup_pitch_tolerance`) | `2–6°` | Smaller = later entry (less time to catch); larger = earlier but may trigger unintentionally |
 |Wheel-E Cfg → Stop | Pitch Axis Fault Cutoff (`fault_pitch`) | Tune per bike | Must be above wheelie angle to avoid spurious pitch faults during balance |
 |Wheel-E Cfg → Bike → Cruise control | Enable Cruise Control (`cruise_enabled`) | `true` | Must be on for RX pin to be configured and cruise to be available |
-|Wheel-E Cfg → Bike → Cruise control | Cruise Control KP (`cruise_kp`) | `2.0` | Start here; increase if speed response is sluggish |
-|Wheel-E Cfg → Bike → Cruise control | Cruise Control KI (`cruise_ki`) | `0.5` | Start here; increase if steady-state speed error persists on hills |
+|Wheel-E Cfg → Bike → Cruise control | Cruise Control KP (`cruise_kp`) | `20.0` | Start here; increase if speed response is sluggish |
+|Wheel-E Cfg → Bike → Cruise control | Cruise Control KI (`cruise_ki`) | `5.0` | Start here; increase if steady-state speed error persists on hills |
 |Wheel-E Cfg → Bike → Slave VESC (2WD) | CAN Forward ID (`can_forward_id`) | `0` | Set to the CAN ID of the slave VESC to enable 2WD forwarding; 0 = disabled |
 
 ---
