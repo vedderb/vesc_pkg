@@ -77,8 +77,6 @@ HEADER
 // internal constants, not exposed as config. The confirmation tone itself is played
 // via haptic_feedback_play_mode_switch()/haptic_feedback_mode_switch_update().
 #define MODE_SWITCH_CLICK_WINDOW 0.4f  // s, max gap between clicks in a multi-click burst
-#define CRUISE_HOLD_TIME                                                                           \
-    1.0f  // s, cruise button hold time that sounds the horn instead of toggling
 #define MODE_SWITCH_HOLD_TIME 1.0f  // s, press-and-hold duration to switch back to Off
 
 typedef enum {
@@ -852,7 +850,7 @@ static void cruise_button_update(Data *d) {
         timer_refresh(&d->time, &d->cruise_btn_timer);
         d->cruise_btn_hold_fired = false;
     } else if (btn->pressed) {
-        if (timer_older(&d->time, d->cruise_btn_timer, CRUISE_HOLD_TIME)) {
+        if (timer_older_ms(&d->time, d->cruise_btn_timer, d->float_conf.haptic.horn_hold_time)) {
             d->cruise_btn_hold_fired = true;
         }
     } else if (btn->prev && !d->cruise_btn_hold_fired) {
@@ -862,10 +860,12 @@ static void cruise_button_update(Data *d) {
     bool horn = d->float_conf.cruise_enabled && btn->pressed && d->cruise_btn_hold_fired &&
         d->float_conf.haptic.horn_strength > 0.0f &&
         (d->state.state == STATE_THROTTLE || d->state.state == STATE_CRUISE);
-    if (horn != d->cruise_horn_on) {
-        haptic_feedback_horn(&d->haptic_feedback, horn);
-        d->cruise_horn_on = horn;
+    if (horn) {
+        haptic_feedback_horn(&d->haptic_feedback, true);
+    } else if (d->cruise_horn_on) {
+        haptic_feedback_horn(&d->haptic_feedback, false);
     }
+    d->cruise_horn_on = horn;
 }
 
 static void mode_switch_update(Data *d) {

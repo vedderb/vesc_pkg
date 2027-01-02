@@ -1820,7 +1820,7 @@ p, li { white-space: pre-wrap; }
 &lt;html&gt;&lt;head&gt;&lt;meta name=&quot;qrichtext&quot; content=&quot;1&quot; /&gt;&lt;style type=&quot;text/css&quot;&gt;
 p, li { white-space: pre-wrap; }
 &lt;/style&gt;&lt;/head&gt;&lt;body style=&quot; font-family:'Roboto'; ; font-weight:400; font-style:normal;&quot;&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;Strength of the audible horn sounded while the cruise button is held for 1 s or longer, in Volts. A short press toggles cruise control as usual.&lt;/p&gt;
+&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;Strength of the audible horn sounded when the cruise button is held for the configured Horn Hold Time, in Volts. A short press toggles cruise control as usual.&lt;/p&gt;
 &lt;p style=&quot;-qt-paragraph-type:empty; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;br /&gt;&lt;/p&gt;
 &lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-style:italic;&quot;&gt;Set to 0.0 to disable the horn.&lt;/span&gt;&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</description>
             <cDefine>CFG_DFLT_HAPTIC_HORN_STRENGTH</cDefine>
@@ -1836,6 +1836,26 @@ p, li { white-space: pre-wrap; }
             <suffix> V</suffix>
             <vTx>7</vTx>
         </haptic.horn_strength>
+        <haptic.horn_hold_time>
+            <longName>Horn Hold Time</longName>
+            <type>2</type>
+            <transmittable>1</transmittable>
+            <description>&lt;!DOCTYPE HTML PUBLIC &quot;-//W3C//DTD HTML 4.0//EN&quot; &quot;http://www.w3.org/TR/REC-html40/strict.dtd&quot;&gt;
+&lt;html&gt;&lt;head&gt;&lt;meta name=&quot;qrichtext&quot; content=&quot;1&quot; /&gt;&lt;style type=&quot;text/css&quot;&gt;
+p, li { white-space: pre-wrap; }
+&lt;/style&gt;&lt;/head&gt;&lt;body style=&quot; font-family:'Roboto'; ; font-weight:400; font-style:normal;&quot;&gt;
+&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;Time the cruise button must be held before the horn sounds and cruise toggling is suppressed, in milliseconds.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</description>
+            <cDefine>CFG_DFLT_HAPTIC_HORN_HOLD_TIME</cDefine>
+            <editorScale>1</editorScale>
+            <editAsPercentage>0</editAsPercentage>
+            <maxInt>1500</maxInt>
+            <minInt>150</minInt>
+            <showDisplay>0</showDisplay>
+            <stepInt>50</stepInt>
+            <valInt>1000</valInt>
+            <suffix> ms</suffix>
+            <vTx>3</vTx>
+        </haptic.horn_hold_time>
         <throttle_current_deadband>
             <longName>Throttle Current Deadband</longName>
             <type>1</type>
@@ -4858,6 +4878,7 @@ p, li { white-space: pre-wrap; }
         <ser>haptic.notification.frequency</ser>
         <ser>haptic.notification.strength</ser>
         <ser>haptic.horn_strength</ser>
+        <ser>haptic.horn_hold_time</ser>
         <ser>haptic.vibrate.frequency</ser>
         <ser>haptic.vibrate.strength</ser>
         <ser>haptic.duty_solid_offset</ser>
@@ -5068,6 +5089,7 @@ p, li { white-space: pre-wrap; }
                     <param>haptic.notification.frequency</param>
                     <param>haptic.notification.strength</param>
                     <param>haptic.horn_strength</param>
+                    <param>haptic.horn_hold_time</param>
                     <param>::sep::Vibration Feedback</param>
                     <param>haptic.vibrate.frequency</param>
                     <param>haptic.vibrate.strength</param>

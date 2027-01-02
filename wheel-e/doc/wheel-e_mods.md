@@ -88,7 +88,7 @@ _Note: The upper two modes are similar to Antic behaviour and the latter is simi
 - Entry requires `abs_erpm > 100`, so a press while stationary is ignored
 - A PI speed controller maintains that speed by adjusting motor current
 - Briefly press the cruise button again, or touch the brake (any ADC2 input), to exit cruise and return to normal throttle
-- Holding the cruise button for 1 s plays an audible horn tone (`haptic.notification.frequency`, `haptic.horn_strength` V; 0 = off) until release, without toggling cruise
+- Holding the cruise button for `haptic.horn_hold_time` ms (1000 ms by default) plays an audible horn tone (`haptic.notification.frequency`, `haptic.horn_strength` V; 0 = off) until release, without toggling cruise
 - Cruise is only available from `STATE_THROTTLE` — it is impossible to enter cruise while in wheelie mode
 - The feature must be enabled via `cruise_enabled`; the RX pin is not configured when disabled
 
@@ -173,7 +173,8 @@ The current realtime-data protocol sends the internal state in bits 26-24 of `st
 | `cruise_enabled` | `bool` | false | Enables cruise control and configures RX pin as pull-up input |
 | `cruise_kp` | `float` | 20.0 A/(km/h) | Proportional gain for cruise PI controller |
 | `cruise_ki` | `float` | 5.0 A/(km/h·s) | Integral gain for cruise PI controller |
-| `haptic.horn_strength` | `float` | 3 V | Audible (`foc_play_tone`) horn strength sounded while the cruise button is held ≥1 s, at `haptic.notification.frequency`; 0 = disabled. A short press toggles cruise on release |
+| `haptic.horn_strength` | `float` | 3 V | Audible (`foc_play_tone`) horn strength sounded after `haptic.horn_hold_time`, at `haptic.notification.frequency`; 0 = disabled. A short press toggles cruise on release |
+| `haptic.horn_hold_time` | `uint16` | 1000 ms | Cruise-button hold duration before the horn sounds instead of toggling cruise; configurable from 150 to 1500 ms |
 | `haptic.notification.frequency` | `uint16` | 400 Hz | Audible frequency of the mode-switch confirmation tone and the horn |
 | `haptic.notification.strength` | `float` | 3 V | Audible strength of the mode-switch confirmation tone; 0 = silent |
 | `throttle_current_deadband` | `float` | 1.0A | Current commands below this are suppressed to zero |

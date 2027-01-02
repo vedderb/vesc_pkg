@@ -200,6 +200,7 @@ typedef struct {
     CfgHapticTone vibrate;
     CfgHapticTone notification;
     float horn_strength;
+    uint16_t horn_hold_time;
     float min_strength;
     float strength_curvature;
     float max_strength_speed;

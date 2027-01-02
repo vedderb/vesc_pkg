@@ -85,6 +85,7 @@ void haptic_feedback_play_mode_switch(
 void haptic_feedback_mode_switch_update(HapticFeedback *hf, const Time *time);
 
 /**
- * Starts (on) or stops the audible horn at haptic.horn.strength.
+ * Refreshes the audible horn at haptic.horn.strength while on, or stops it when off.
+ * Call on every main-loop tick while the horn is active.
  */
 void haptic_feedback_horn(HapticFeedback *hf, bool on);
