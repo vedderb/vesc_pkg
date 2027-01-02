@@ -1,0 +1,33 @@
+@const-start
+
+(defun trip-draw (state) {
+    (var dist (u-dist-str))
+    (page-heading "Trip energy" (if (ix state 6) "Dash ESC" "Local session"))
+    (img-line page-buffer 236 55 236 251 color-track)
+    (page-metric 22 99 "Distance" (ix state 0) dist font-32 colors-accent-aa)
+    (page-metric 254 99 "Estimated range" (ix state 1) dist font-32 colors-text-aa)
+    (page-metric 22 172 "Odometer" (ix state 2) dist font-24 colors-text-aa)
+    (page-metric 254 172 "Net consumption" (ix state 3) (u-eff-str) font-24 colors-text-aa)
+    (page-metric 22 245 "Energy used" (ix state 4) "Wh" font-24 colors-text-aa)
+    (page-metric 254 245 "Recovered" (ix state 5) "Wh" font-24 (second energy-palettes))
+})
+
+(defun page-trip (force) {
+    (var from-esc (trip-live))
+    (var km (if from-esc stats-km (second stats-moving)))
+    (var used (if from-esc stats-wh stats-wh-local))
+    (var regen (if from-esc stats-wh-chg stats-regen-local))
+    (var efficiency (if (> km 0.1) (/ (- used regen) km) 0.0))
+    (var range-km (if (and (> efficiency 0.1) (voltage-live) (soc-live)
+        (or battery-a-connected (sid-live 23)))
+        (/ (* stats-battery-ah stats-battery-soc stats-vin) efficiency) 0.0))
+    (page-show (list
+        (page-number (u-dist km) "%.1f")
+        (if (> range-km 0.0) (page-number (u-dist range-km) "%.1f") "--")
+        (if (sid-live 24) (page-number (u-dist stats-odom) "%.1f") "--")
+        (if (> efficiency 0.0) (page-number (/ efficiency (u-dist 1.0)) "%.1f") "--")
+        (page-number used "%.0f") (page-number regen "%.0f") from-esc)
+        trip-draw force)
+})
+
+@const-end

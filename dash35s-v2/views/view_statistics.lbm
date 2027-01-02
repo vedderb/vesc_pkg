@@ -1,0 +1,37 @@
+@const-start
+
+(defun statistics-draw (state) {
+    (page-heading "Ride statistics" (str-merge "Stopped  " (ix state 6)))
+    (img-line page-buffer 236 55 236 251 color-track)
+    (page-metric 22 99 "Moving time" (ix state 0) "" font-24 colors-text-aa)
+    (page-metric 254 99 "Average speed" (ix state 1) (u-speed-str) font-24 colors-text-aa)
+
+    (page-metric 22 172 "Peak draw" (ix state 2) "kW" font-32 (first energy-palettes))
+    (page-metric 254 172 "Peak regen" (ix state 3) "kW" font-32 (second energy-palettes))
+
+    (page-metric 22 245 "Lowest pack voltage" (ix state 4) "V" font-24 colors-text-aa)
+    (page-metric 254 245 "Regen share" (ix state 5) "%" font-24 colors-text-aa)
+})
+
+(defun statistics-moving-time (elapsed) {
+    (var seconds (to-i elapsed))
+    (str-merge (str-from-n (/ seconds 3600) "%d:")
+        (str-from-n (mod (/ seconds 60) 60) "%02d:")
+        (str-from-n (mod seconds 60) "%02d"))
+})
+
+(defun page-statistics (force) {
+    (var moving stats-moving)
+    (var elapsed (first moving))
+    (page-show (list
+        (statistics-moving-time elapsed)
+        (if (> elapsed 0.0) (page-number (u-speed (/ (* 3600.0 (second moving)) elapsed)) "%.1f") "--")
+        (page-number stats-kw-max "%.1f") (page-number (abs stats-kw-min) "%.1f")
+        (if stats-vin-min (page-number stats-vin-min "%.1f") "--")
+        (if (and (trip-live) (> stats-wh 0.0))
+            (page-number (/ (* 100.0 stats-wh-chg) stats-wh) "%.0f") "--")
+        (statistics-moving-time stats-stopped))
+        statistics-draw force)
+})
+
+@const-end

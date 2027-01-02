@@ -1,0 +1,165 @@
+@const-start
+
+(def bms-sampled-at nil)
+(def bms-active-bars nil)
+(def bms-balance-phase nil)
+(def bms-cells-per-group 16)
+(def bms-group 0)
+
+(defun bms-cell-count () (clamp (get-bms-val 'bms-cell-num) 0 50))
+
+(defun bms-group-count (count)
+    (/ (+ count (- bms-cells-per-group 1)) bms-cells-per-group))
+
+(defun bms-step-group (step) {
+    (var groups (bms-group-count (bms-cell-count)))
+    (if (> groups 1) {
+        (setq bms-group (mod (+ bms-group step groups) groups))
+        (setq view-force-pages true)
+    })
+})
+
+(defun bms-cell-color (lag-mv)
+    (cond
+        ((>= lag-mv 120.0) color-battery-low)
+        ((>= lag-mv 50.0) color-battery-mid)
+        (t color-battery-high)))
+
+(defun bms-balance-color (base phase) {
+    (var glow (* 0.5 (- 1.0 (cos (* phase 0.3926991)))))
+    (color-mix (color-mix color-track base 0.82) (color-mix base 0xFFFFFF 0.35) glow)
+})
+
+(defun bms-draw-cell-bar (buffer bar offset fill-color) {
+    (var x (first bar))
+    (var y (+ (second bar) offset))
+    (var width (ix bar 2))
+    (var height (ix bar 3))
+    (var voltage (ix bar 5))
+    (var text (if voltage voltage "--"))
+    (var text-width (first (ttf-text-dims font-16 text)))
+    (var palette (colors-make-aa fill-color (if voltage 0x0A0A0A color-text) 4))
+    (img-rectangle buffer x y width height fill-color '(filled) '(rounded 3))
+    (ttf-text buffer (+ x (/ width 2) 5) (+ y (/ (+ height text-width) 2))
+        palette font-16 text 'up)
+})
+
+(defun bms-animate-balancing () {
+    (loopforeach bar bms-active-bars
+        (bms-draw-cell-bar dashboard-frame bar 49 (bms-balance-color (ix bar 4) bms-balance-phase)))
+    (setq dashboard-dirty true)
+})
+
+(defun bms-draw (state) {
+    (setq bms-active-bars nil)
+    (if (not state) (ttf-txt-center "No BMS data" font-24 page-buffer colors-muted-aa) {
+        (var (cells balances charge pack current temp group humidity) state)
+        (var count (length cells))
+        (var start (* group bms-cells-per-group))
+        (var end (clamp (+ start bms-cells-per-group) 0 count))
+        (var visible-count (- end start))
+
+        (var low nil)
+        (var high 0.0)
+        (var low-cell 0)
+        (var high-cell 0)
+        (var active 0)
+        (looprange i 0 count {
+            (var voltage (ix cells i))
+            (if (and (> voltage 0.0) (or (not low) (< voltage low))) {
+                (setq low voltage)
+                (setq low-cell (+ i 1))
+            })
+            (if (> voltage high) {
+                (setq high voltage)
+                (setq high-cell (+ i 1))
+            })
+            (if (ix balances i) (setq active (+ active 1)))
+        })
+
+        (var delta (if low (* 1000.0 (- high low)) 0.0))
+        (var delta-palette (cond
+            ((not low) colors-text-aa)
+            ((>= delta 120.0) colors-crit)
+            ((>= delta 50.0) colors-warn)
+            (t colors-ok)))
+
+        (page-metric 22 65 "Charge" (str-from-n charge "%d") "%" font-32 (battery-soc-palette charge))
+        (page-metric 184 65 "Pack voltage" pack "V" font-32 colors-text-aa)
+        (page-metric 346 65 "Pack current" current "A" font-32 colors-text-aa)
+
+        (var cell-info (if (> count bms-cells-per-group)
+            (str-merge (str-from-n (+ start 1) "Cells %d-") (str-from-n end "%d")
+                (str-from-n count " / %d"))
+            (str-from-n count "%d cells")))
+        (if (> active 0) (setq cell-info (str-merge cell-info (str-from-n active "  /  %d balancing"))))
+        (ttf-text page-buffer 22 103 colors-muted-aa font-16 cell-info)
+        (page-right page-buffer 458 103 delta-palette
+            font-16 (if low (page-number delta "Spread %.0f mV") "No cell voltages"))
+
+        (var step (/ 436.0 (clamp count 1 bms-cells-per-group)))
+        (var left (- 240.0 (* 0.5 visible-count step)))
+        (var width (clamp (- (to-i step) 4) 2 28))
+        (looprange i start end {
+            (var voltage (ix cells i))
+            (var x (to-i (+ left (* (+ (- i start) 0.5) step) (- (/ width 2)))))
+            (if (> voltage 0.0) {
+                (var lag (* 10.0 (round (* (- high voltage) 100.0))))
+                (var fill (- 88 (to-i (* 29 (clamp01 (/ lag 300.0))))))
+                (var base (bms-cell-color lag))
+                (var balancing (ix balances i))
+                (var bar (list x (- 205 fill) width fill base (page-number voltage "%.3f")))
+                (if balancing (setq bms-active-bars (cons bar bms-active-bars)))
+                (bms-draw-cell-bar page-buffer bar 0
+                    (if balancing (bms-balance-color base bms-balance-phase) base))
+            } (bms-draw-cell-bar page-buffer (list x 117 width 88 color-surface nil) 0 color-surface))
+
+            (var label (str-from-n (+ i 1) "%d"))
+            (var label-width (first (ttf-text-dims font-12 label)))
+            (ttf-text page-buffer (+ x (/ (- width label-width) 2)) 219 colors-muted-aa font-12 label)
+        })
+
+        (page-metric 22 260 (if low (str-from-n low-cell "Low #%d") "Low")
+            (if low (page-number low "%.3f") "--") "V" font-24 colors-text-aa)
+        (page-metric 132 260 (if low (str-from-n high-cell "High #%d") "High")
+            (if low (page-number high "%.3f") "--") "V" font-24 colors-text-aa)
+        (page-metric 244 260 "Max temp" temp (u-temp-str) font-24 colors-text-aa)
+        (page-metric 356 260 "Humidity" humidity "%" font-24 colors-text-aa)
+    })
+})
+
+(defun bms-sample () {
+    (var count (bms-cell-count))
+    (if (and (> count 0) (< (get-bms-val 'bms-msg-age) 5.0)) {
+        (var cells (map (fn (i) (get-bms-val 'bms-v-cell i)) (range count)))
+        (var balances (map (fn (i) (= (get-bms-val 'bms-bal-state i) 1)) (range count)))
+        (var pack (get-bms-val 'bms-v-tot))
+        (var humidity (get-bms-val 'bms-hum))
+        (var ntc (get-bms-val 'bms-temp-adc-num))
+        (var temp nil)
+        (looprange i 0 ntc {
+            (var value (get-bms-val 'bms-temps-adc i))
+            (if (and (>= value -50.0) (<= value 150.0) (or (not temp) (> value temp)))
+                (setq temp value))
+        })
+        (setq bms-group (clamp bms-group 0 (- (bms-group-count count) 1)))
+        (list cells balances (to-i (clamp (round (* (get-bms-val 'bms-soc) 100.0)) 0 100))
+            (page-number (if (> pack 0.0) pack (apply + cells)) "%.1f")
+            (page-number (get-bms-val 'bms-i-in-ic) "%+.1f")
+            (if temp (page-number (u-temp temp) "%.0f") "--") bms-group
+            (if (and (> humidity 0.0) (<= humidity 100.0)) (page-number humidity "%.1f") "--"))
+    } nil)
+})
+
+(defun page-bms (force) {
+    (var phase (mod (to-i (* (secs-since 0) 8.0)) 16))
+    (var changed (not-eq phase bms-balance-phase))
+    (setq bms-balance-phase phase)
+    (if (or force (not bms-sampled-at) (>= (secs-since bms-sampled-at) 0.5)) {
+        (setq bms-sampled-at (systime))
+        (page-show (bms-sample) bms-draw force)
+    })
+    (if (and changed bms-active-bars) (bms-animate-balancing))
+})
+
+@const-end
