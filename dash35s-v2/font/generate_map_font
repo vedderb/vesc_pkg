@@ -1,4 +1,0 @@
-#!/bin/bash
-# The names on the map are small, and FreeType makes sharper letters than the default of LispBM as it uses the hints in
-# the font. So this needs a LispBM that is built with it, in lispBM/repl: make FEATURES="64 freetype" && make install
-lbm64 -H 100000 -M 262144 -s make_map_font.lbm --terminate

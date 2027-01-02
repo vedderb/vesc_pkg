@@ -46,7 +46,7 @@ HEADER
 #define MAX_CACHED     16
 #define MAX_LABELS     48
 #define MAX_NAME       28
-#define MAX_CHAR       0x17f // The last one in the font, see ../font/make_map_font.lbm
+#define MAX_CHAR       0x17f // The last one in the font, see ../font/make_fonts.lbm
 #define IMAGE_HEADER   5
 #define IMAGE_RGB565   16
 #define COLOR_NUM      10

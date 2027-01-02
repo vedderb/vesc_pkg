@@ -45,3 +45,17 @@
 (def f (f-open "roboto-bold-32-4c.bin" "w"))
 (f-write f roboto-bold-32-4c)
 (f-close f)
+
+; ASCII, and À to ſ with the letters of most languages in Europe as UTF-8. map_builder.py leaves out what is not here.
+(def map-chars (bufcreate 480))
+(looprange i 0 95 (bufset-u8 map-chars i (+ i 32)))
+(looprange i 0 192 {
+    (def code (+ i 0xC0))
+    (bufset-u8 map-chars (+ 95 (* i 2)) (+ 0xC0 (/ code 64)))
+    (bufset-u8 map-chars (+ 96 (* i 2)) (+ 0x80 (mod code 64)))
+})
+
+(define roboto-bold-map-13-4c (ttf-prepare roboto 13 'indexed4 map-chars))
+(def f (f-open "roboto-bold-map-13-4c.bin" "w"))
+(f-write f roboto-bold-map-13-4c)
+(f-close f)

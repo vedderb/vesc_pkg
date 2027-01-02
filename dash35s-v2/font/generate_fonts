@@ -1,2 +1,4 @@
 #!/bin/bash
-lbm64 -H 100000 -M 262144 -C 1000000 -s make_fonts.lbm --terminate
+# The fonts are made with FreeType, which makes sharper letters than the default of LispBM as it uses the hints in the
+# font. So this needs a LispBM that is built with it, in lispBM/repl: make FEATURES="64 freetype" && make install
+lbm64 -H 100000 -M 262144 -s make_fonts.lbm --terminate
