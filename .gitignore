@@ -5,6 +5,8 @@
 /dash35s/version.lisp
 /dash35s-v2/README_Disp-gen.md
 /dash35s-v2/version.lisp
+/dash35s-v2/map_lib/*.d
+/dash35s-v2/map_lib/map_esp32s31.*
 !UnleashedCreativityLights/UCLights.vescpkg
 confxml.c
 confxml.h
