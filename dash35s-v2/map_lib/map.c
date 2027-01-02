@@ -28,7 +28,6 @@
 
 #include "express/vesc_c_if.h"
 #include "lowzip.h"
-#include "map_font.h"
 
 #include <string.h>
 
@@ -47,6 +46,7 @@ HEADER
 #define MAX_CACHED     16
 #define MAX_LABELS     48
 #define MAX_NAME       28
+#define MAX_CHAR       0x17f // The last one in the font, see ../font/make_map_font.lbm
 #define IMAGE_HEADER   5
 #define IMAGE_RGB565   16
 #define COLOR_NUM      10
@@ -109,6 +109,17 @@ typedef struct {
 	uint8_t length, name[MAX_NAME];
 } label_t;
 
+// A font from ttf-prepare in LispBM
+typedef struct {
+	const uint8_t *glyphs[MAX_CHAR + 1]; // For each character, as searching for them in the font is slow
+	int ascent, height; // From the top of a line to the line that the letters stand on, and of the line
+} font_t;
+
+typedef struct {
+	int advance, left, top, width, height;
+	const uint8_t *pixels; // 2 bits each, from the background to the color of the text
+} glyph_t;
+
 // Colors are RGB565 as in the image, with the high byte first
 typedef struct {
 	int width, height, zoom;
@@ -129,6 +140,7 @@ enum {
 typedef struct {
 	uint8_t *memory;
 	uint32_t memory_size;
+	font_t font;
 
 	lib_file file;
 	const cell_entry_t *index;
@@ -701,13 +713,97 @@ static void fill_water(map_t *m) {
 	}
 }
 
+static int read_i32_be(const uint8_t *p) {
+	return (int32_t)((uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]);
+}
+
+static float read_float_be(const uint8_t *p) {
+	union { int32_t i; float f; } u = {read_i32_be(p)};
+	return u.f;
+}
+
+// Tables with a name, their size and the data come after a header. There is a table for kerning too, which is empty
+// in fonts that are made with FreeType.
+static bool read_font(font_t *font, const uint8_t *data, uint32_t size) {
+	const uint32_t header_size = 9;
+	if (size < header_size || memcmp(data + 4, "font", 5) != 0) {
+		return false;
+	}
+
+	bool has_glyphs = false;
+	font->height = 0;
+	uint32_t pos = header_size;
+	while (pos + 20 < size) {
+		const char *name = (const char*)data + pos;
+		pos += strlen(name) + 1;
+		const uint8_t *table = data + pos + 4;
+		if (strcmp(name, "lmtx") == 0) {
+			font->ascent = round_to_int(read_float_be(table));
+			font->height = font->ascent - round_to_int(read_float_be(table + 4));
+		} else if (strcmp(name, "glyphs") == 0) {
+			const int indexed4 = 2;
+			int num = read_i32_be(table);
+			if (read_i32_be(table + 4) != indexed4) {
+				return false;
+			}
+
+			const uint8_t *glyph = table + 8;
+			for (int i = 0; i < num; i++) {
+				int code = read_i32_be(glyph);
+				if (code >= 0 && code <= MAX_CHAR) {
+					font->glyphs[code] = glyph;
+				}
+				glyph += 24 + (read_i32_be(glyph + 16) * read_i32_be(glyph + 20) + 3) / 4;
+			}
+			has_glyphs = true;
+		}
+		pos += 4 + read_i32_be(data + pos);
+	}
+	return has_glyphs && font->height > 0;
+}
+
+static bool find_glyph(const font_t *font, uint32_t code, glyph_t *glyph) {
+	const uint8_t *p = code <= MAX_CHAR ? font->glyphs[code] : NULL;
+	if (!p) {
+		return false;
+	}
+
+	glyph->advance = round_to_int(read_float_be(p + 4));
+	glyph->left = round_to_int(read_float_be(p + 8));
+	glyph->top = font->ascent + read_i32_be(p + 12);
+	glyph->width = read_i32_be(p + 16);
+	glyph->height = read_i32_be(p + 20);
+	glyph->pixels = p + 24;
+	return true;
+}
+
+// Reads one character of UTF-8. The ones that need more than two bytes are not in the font.
+static uint32_t next_char(const uint8_t **p, const uint8_t *end) {
+	uint32_t c = *(*p)++;
+	if (c >= 0xc0 && c < 0xe0 && *p < end) {
+		c = (c & 0x1f) << 6 | (*(*p)++ & 0x3f);
+	}
+	return c;
+}
+
 // Keeps the name to draw it after the roads, when it is inside of the image and not over another one
 static void place_label(map_t *m, int x, int y, int length, const uint8_t *name) {
-	int width = length * map_font[0];
-	int height = map_font[1];
+	if (m->label_num == MAX_LABELS || x < 0 || y < 0 || x >= m->view.width || y >= m->view.height) {
+		return;
+	}
+
+	int width = 0;
+	int height = m->font.height;
+	glyph_t glyph;
+	for (const uint8_t *p = name; p < name + length;) {
+		if (find_glyph(&m->font, next_char(&p, name + length), &glyph)) {
+			width += glyph.advance;
+		}
+	}
+
 	x -= width / 2;
 	y -= height / 2;
-	if (m->label_num == MAX_LABELS || x < 1 || y < 1 || x + width >= m->view.width || y + height >= m->view.height) {
+	if (x < 1 || y < 1 || x + width >= m->view.width || y + height >= m->view.height) {
 		return;
 	}
 
@@ -751,24 +847,51 @@ static bool read_labels(map_t *m, const cell_t *cell) {
 	return p == cell->end;
 }
 
-static void draw_labels(map_t *m) {
-	const int width = map_font[0], height = map_font[1];
-	const int char_bytes = (width * height + 7) / 8;
+// The color between two others, 0 to 3 is how much there is of b
+static uint16_t mix_colors(uint16_t a, uint16_t b, int part) {
+	a = a >> 8 | a << 8;
+	b = b >> 8 | b << 8;
+	int red = ((a >> 11) * (3 - part) + (b >> 11) * part) / 3;
+	int green = ((a >> 5 & 63) * (3 - part) + (b >> 5 & 63) * part) / 3;
+	int blue = ((a & 31) * (3 - part) + (b & 31) * part) / 3;
+	uint16_t c = red << 11 | green << 5 | blue;
+	return c >> 8 | c << 8;
+}
 
+// Each name is drawn twice. First with the color of the background and one pixel larger on all sides, so that it can be
+// read on top of roads, and then with the color of the text.
+static void draw_labels(map_t *m) {
+	const view_t *v = &m->view;
 	for (int i = 0; i < m->label_num; i++) {
 		const label_t *label = &m->labels[i];
-		for (int j = 0; j < label->length; j++) {
-			int num = label->name[j] - ' ';
-			if (num < 0 || num >= map_font[2]) {
-				continue;
-			}
+		for (int pass = 0; pass < 2; pass++) {
+			int left = label->x;
+			for (const uint8_t *p = label->name; p < label->name + label->length;) {
+				glyph_t glyph;
+				if (!find_glyph(&m->font, next_char(&p, label->name + label->length), &glyph)) {
+					continue;
+				}
 
-			const uint8_t *bits = map_font + 4 + num * char_bytes;
-			for (int k = 0; k < width * height; k++) {
-				int x = label->x + j * width + k % width;
-				int y = label->y + k / width;
-				bool set = (bits[k >> 3] >> (k & 7)) & 1;
-				m->image[y * m->view.width + x] = set ? m->view.text : m->view.background;
+				for (int k = 0; k < glyph.width * glyph.height; k++) {
+					int part = glyph.pixels[k >> 2] >> (6 - 2 * (k & 3)) & 3;
+					int x = left + glyph.left + k % glyph.width;
+					int y = label->y + glyph.top + k / glyph.width;
+					if (part == 0 || x < 1 || y < 1 || x >= v->width - 1 || y >= v->height - 1) {
+						continue;
+					}
+
+					uint16_t *pixel = &m->image[y * v->width + x];
+					if (pass == 1) {
+						*pixel = mix_colors(*pixel, v->text, part);
+					} else {
+						for (int row = -1; row <= 1; row++) {
+							for (int column = -1; column <= 1; column++) {
+								pixel[row * v->width + column] = v->background;
+							}
+						}
+					}
+				}
+				left += glyph.advance;
 			}
 		}
 	}
@@ -1051,10 +1174,17 @@ static void stop(void *arg) {
 	VESC_IF->free(m);
 }
 
-// (ext-map-init bytes) -> t. Takes the memory for all that the map needs, so call it at the start of the script.
+// (ext-map-init bytes font) -> t. Takes the memory for all that the map needs, so call it at the start of the script.
+// The font is used where it is, so it has to be an imported file, which stays in place.
 static lbm_value ext_init(lbm_value *args, lbm_uint count) {
 	map_t *m = ARG;
-	if (count != 1 || !VESC_IF->lbm_is_number(args[0]) || m->memory) {
+	if (count != 2 || !VESC_IF->lbm_is_number(args[0]) || !VESC_IF->lbm_is_byte_array(args[1]) || m->memory) {
+		return VESC_IF->lbm_enc_sym_eerror;
+	}
+
+	lbm_array_header_t *font = (lbm_array_header_t*)VESC_IF->lbm_car(args[1]);
+	if (!read_font(&m->font, (const uint8_t*)font->data, font->size)) {
+		VESC_IF->lbm_set_error_reason("The font has to be from ttf-prepare, with indexed4");
 		return VESC_IF->lbm_enc_sym_eerror;
 	}
 

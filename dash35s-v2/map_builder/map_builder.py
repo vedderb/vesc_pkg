@@ -53,9 +53,17 @@ def encode_points(data, points, x, y):
         last_x, last_y = px, py
 
 
+def in_font(ch):
+    return " " <= ch <= "~" or "À" <= ch <= "ſ"
+
+
 def street_name(name):
-    text = unicodedata.normalize("NFKD", name.replace("Ł", "L").replace("ł", "l"))
-    return "".join(ch for ch in text if " " <= ch <= "~").strip().encode("ascii")[:28]
+    # Letters that are not in the font of the map lose their accents, or are left out
+    text = ""
+    for ch in unicodedata.normalize("NFC", name):
+        text += ch if in_font(ch) else unicodedata.normalize("NFKD", ch)
+    data = "".join(ch for ch in text if in_font(ch)).strip().encode()
+    return data[:28].decode(errors="ignore").strip().encode() # Not in the middle of a letter
 
 
 def road_kind(highway, tags):

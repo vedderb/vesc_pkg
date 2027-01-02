@@ -27,6 +27,7 @@ With **Share position** the display sends its position every second with ESP-NOW
 
 * Different lines on the map for motorways, large roads, small roads, cycle paths, footpaths, tracks and stairs
 * Lakes and wide rivers on the map
+* Street names in the font of the display, with letters such as å, ä and ö. Maps that were made before need to be made again for those letters.
 * The package has the code that draws the map, so that it no longer depends on the version of the firmware
 * Share position: people nearby are shown on the map
 

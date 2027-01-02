@@ -88,6 +88,7 @@
 (import "font/roboto-bold-48-4c.bin" 'font-48)
 (import "font/roboto-bold-16-2c.bin" 'font-16-2c)
 (import "font/roboto-bold-90-2c.bin" 'font-90)
+(import "font/roboto-bold-map-13-4c.bin" 'font-map)
 
 (defun btn-do-action (action)
     (cond
@@ -187,7 +188,7 @@
 
     (def init-complete nil)
     ; First, as they are large and the memory gets fragmented later. Maps need firmware with files for native libraries.
-    (def map-lib-ok (eq (trap { (load-native-lib map-lib) (ext-map-init config-map-memory) }) '(exit-ok t)))
+    (def map-lib-ok (eq (trap { (load-native-lib map-lib) (ext-map-init config-map-memory font-map) }) '(exit-ok t)))
     (def dm-pool (dm-create 1536000))
     (def dm-io (dm-create 8192))
     (setq dashboard-frame (img-buffer dm-pool 'rgb565 480 320))

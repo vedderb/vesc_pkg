@@ -31,7 +31,7 @@ All numbers are little endian. `NVA` and the version 2, the number of cells and 
 - The number of roads, their size in bytes, the number of names, the number of outlines and their size in bytes, 32 bits each.
 - **Water:** the outlines of lakes and of the islands in them. They do not overlap, and are cut at the border of the cell.
 - **Roads**, with the ones that are drawn on top last. The first byte has the kind in bits 0 to 3: track, footpath, stairs, small road, large road, motorway and cycle path. Bits 4 to 7 are free, and roads of unknown kinds are not drawn.
-- **Names:** the position in the cell, the lowest zoom, the length and the text.
+- **Names:** the position in the cell, the lowest zoom, the length in bytes and the text as UTF-8. The font has ASCII and the letters from `À` to `ſ`, see `../font/make_map_font.lbm`.
 
 Outlines and roads have the number of points, and the steps from the corner of the cell to the first point and between the points. They are in units of 4 metres, zigzag encoded with 7 bits in each byte.
 
